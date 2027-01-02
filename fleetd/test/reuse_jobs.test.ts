@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { adopt, type Api } from "../scripts/reuse/adopt.ts";
 import { outside } from "../scripts/reuse/closure.ts";
-import { JOBS } from "../scripts/reuse/jobs.ts";
+import { JOBS, SCREENS } from "../scripts/reuse/jobs.ts";
 import { keep } from "../scripts/reuse/keep.ts";
 import { leave } from "../scripts/reuse/only.ts";
 import { toStart } from "../scripts/reuse/plan.ts";
@@ -87,6 +87,28 @@ test("a job that fails on main, or in the nightly run that starts ci.yml's jobs 
     };
     expect((await keep(store, api, 9)).passed("K")).toBe(false);
   }
+});
+
+test("each part of the screens keeps its own pass: one that failed, was cut off or ran on another image runs again alone, and all do after a change", async () => {
+  const ids = SCREENS.map((part) => `screens-${part}`);
+  const again = (store: Store, at = tree(), setting = "s") => Object.keys(toStart(ids, store, setting, at, true, named));
+  const given = toStart(ids, Store.empty(), "s", tree(), false, named);
+  const ended = async (of: number, other: Record<number, string> = {}, more: string[] = []) => {
+    const jobs = Array.from({ length: of }, (_, i) => ({ name: `screens / qa (ubuntu-latest, ${i + 1}/${of})`, conclusion: other[i + 1] ?? "success" }));
+    return (await adopt(run(given, jobs, false, more), 7))!.store;
+  };
+  for (const of of [4, 8]) {
+    const all = await ended(of);
+    expect(again(all)).toEqual([]);
+    // Any part may read any file of theirs.
+    for (const path of ["app/desktop/src/a.ts", "app/desktop/qa/new.spec.ts", "fleetd/src/shared/text.ts", ".github/desktop-screen-times.json"]) expect(again(all, tree({ [path]: "2" })), path).toEqual(ids);
+    expect(again(all, tree(), "another image")).toEqual(ids);
+    for (const end of ["failure", "cancelled", "skipped"]) expect(again(await ended(of, { [of - 1]: end })), end).toEqual(["screens-3"]);
+  }
+  expect(again(await ended(4, {}, ["passes-7-elsewhere-screens-3-2"]))).toEqual(["screens-3"]);
+  // Either half of a part's.
+  for (const shard of [2, 6]) expect(again(await ended(8, { [shard]: "failure" }))).toEqual(["screens-2"]);
+  expect(again(await ended(8, {}, ["passes-7-elsewhere-screens-2-5"]))).toEqual(["screens-2"]);
 });
 
 test("a job that fails is started again though another part of it ran on another computer", async () => {
@@ -339,7 +361,7 @@ test("the files a list in ci.yml once left out start the jobs that read them", a
 
 test("the desktop screens start for a file their specs use, not for one that only the specs they leave out could reach", async () => {
   const { repo, at } = await ours();
-  const key = (changed?: string) => toStart(["screens"], Store.empty(), "s", at(changed), false, (...of) => outside(repo, at(changed), ...of)).screens!;
+  const key = (changed?: string) => toStart(["screens-1"], Store.empty(), "s", at(changed), false, (...of) => outside(repo, at(changed), ...of))["screens-1"]!;
   const before = key();
   for (const [path, starts] of [
     ["app/mobile/src/chatView.ts", false],
@@ -356,7 +378,7 @@ test("the desktop screens start for a file their specs use, not for one that onl
   const config = await Bun.file(join(repo, "app/desktop/qa/playwright.config.ts")).text();
   const run = JSON.parse(/\{ name: "screens", testMatch: (\[[^\]]*\]) \}/.exec(config)![1]!) as string[];
   const specs = [...at().paths()].filter((path) => /^app\/desktop\/qa\/.*\.spec\.ts$/.test(path)).sort();
-  expect(specs.filter((path) => !run.includes(path.slice("app/desktop/qa/".length)))).toEqual(JOBS.screens!.idle!);
+  expect(specs.filter((path) => !run.includes(path.slice("app/desktop/qa/".length)))).toEqual(JOBS["screens-1"]!.idle!);
 });
 
 test("a job finds in its checkout only what its result is kept under", async () => {
@@ -379,7 +401,7 @@ test("a job finds in its checkout only what its result is kept under", async () 
 test("each job's checks are ci.yml's, and every folder it starts from is there", async () => {
   const repo = join(import.meta.dir, "../..");
   const { jobs } = Bun.YAML.parse(await Bun.file(join(repo, ".github/workflows/ci.yml")).text()) as { jobs: Record<string, { name?: string; strategy?: unknown; uses?: string }> };
-  const names = Object.entries(jobs).map(([id, job]) => job.name ?? (job.uses ? `${id} / qa (a)` : job.strategy ? `${id} (a)` : id));
+  const names = Object.entries(jobs).flatMap(([id, job]) => (job.uses ? SCREENS.map((part) => `${id} / qa (ubuntu-latest, ${part}/4)`) : [job.name ?? (job.strategy ? `${id} (a)` : id)]));
   for (const [id, job] of Object.entries(JOBS)) {
     expect(names.filter((name) => job.names.test(name)), id).not.toEqual([]);
     for (const path of job.paths) if (path !== "*" && path !== "/") expect(await Bun.file(join(repo, path)).stat().then(() => path, () => `${path} is gone`)).toBe(path);

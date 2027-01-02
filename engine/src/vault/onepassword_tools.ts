@@ -8,7 +8,7 @@ import type { ClaudeSealedOn, OnePasswordCard, OnePasswordTest, OnePasswordToken
 import { checkSeals } from "fleetd/hub/claude_accounts/setup";
 import { isoMs } from "fleetd/hub/store/time";
 import { ToolError } from "fleetd/shared/errors";
-import { type Area, type Caller, isHuman, outside, requireRole, together, type Tx } from "../area.ts";
+import { type Area, type Caller, eventsFirst, isHuman, outside, requireRole, together, type Tx } from "../area.ts";
 import { labelled, REMOVED } from "../seeing.ts";
 import { announce } from "../people/events.ts";
 import { refOf } from "../people/store.ts";
@@ -98,8 +98,9 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["onepassword
   onepassword_remove: outside(async (out) => {
     // The row and its `people.changed` go together; the nodes drop the token after.
     const { id, before } = await within(out, async (tx) => {
+      await eventsFirst(tx);
       const p = await me(tx, out.caller);
-      const before = await token(tx, p.personId);
+      const before = await token(tx, p.personId, true);
       await removeToken(tx, p.personId);
       await announce(tx, out.clock.now(), { change: "account_removed", person: refOf(p), by: refOf(p) }, `${p.name} removed their 1Password token`);
       return { id: p.personId, before };

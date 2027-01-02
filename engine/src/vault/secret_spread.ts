@@ -84,9 +84,9 @@ const SIGNIN_WORDS: Record<KnownModelProvider, string> = { google: "a Google sig
 
 /** A person's sign-in with the provider as fleetd's computers keep it, opened, with its fingerprint as a node tells
  * it; none when it is gone or isn't the provider's program's. The caller zeroes `file`. */
-async function signinOf(tx: Tx, service: Service, provider: KnownModelProvider, personId: PersonId): Promise<{ file: Uint8Array; print: string } | undefined> {
+async function signinOf(tx: Tx, service: Service, provider: KnownModelProvider, personId: PersonId, lock = false): Promise<{ file: Uint8Array; print: string } | undefined> {
   const [row] = await tx<{ sealed: Uint8Array }[]>`select sealed from hosted_model_signins where provider = ${provider} and person_id = ${personId}
-    and (provider <> 'openai' or renewing is null or (renewing not like 'node:%' and renewing not like 'service:%'))`;
+    and (provider <> 'openai' or renewing is null or (renewing not like 'node:%' and renewing not like 'service:%')) ${lock ? tx`for share` : tx``}`;
   return row && openedSignin(tx, service, provider, row.sealed);
 }
 
@@ -122,6 +122,24 @@ const variableHeld = (tool: CodingToolId, name: string, on: ClaudeSealedOn[]): H
   },
 });
 
+const keyRecord = <T extends { endpoint?: string; sealedOn: ClaudeSealedOn[] }>(
+  read: (tx: Tx, lock?: boolean) => Promise<T | undefined>,
+  put: (tx: Tx, key: T) => Promise<void>,
+  endpoint: string | undefined,
+): Held["record"] => async (tx, m, fingerprint) => {
+  const now = await read(tx, true);
+  if (!now) return "gone";
+  const on = now.endpoint === endpoint ? holding(now.sealedOn, m, fingerprint) : undefined;
+  if (!on) {
+    const rest = now.sealedOn.filter((x) => x.machineId !== m);
+    if (rest.length > 0 && rest.length !== now.sealedOn.length) {
+      await put(tx, { ...now, sealedOn: rest });
+    }
+    return "again";
+  }
+  await put(tx, { ...now, sealedOn: on });
+};
+
 async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
   const out: Held[] = [];
   const gemini = await accounts.geminiKey(tx);
@@ -133,11 +151,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       takes: CAP_GEMINI_KEY,
       reseal: (to) => ({ op: "gemini_key_reseal", to }),
       put: (sealed) => ({ op: "gemini_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      record: async (tx, m, fingerprint) => {
-        const now = await accounts.geminiKey(tx);
-        const on = now && holding(now.sealedOn, m, fingerprint);
-        if (now && on) await accounts.putGeminiKey(tx, { ...now, sealedOn: on });
-      },
+      record: keyRecord(accounts.geminiKey, accounts.putGeminiKey, endpoint),
     });
   }
   const xai = await accounts.xaiKey(tx);
@@ -149,11 +163,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       takes: CAP_XAI_KEY,
       reseal: (to) => ({ op: "xai_key_reseal", to }),
       put: (sealed) => ({ op: "xai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      record: async (tx, machine, fingerprint) => {
-        const now = await accounts.xaiKey(tx);
-        const on = now && holding(now.sealedOn, machine, fingerprint);
-        if (now && on) await accounts.putXaiKey(tx, { ...now, sealedOn: on });
-      },
+      record: keyRecord(accounts.xaiKey, accounts.putXaiKey, endpoint),
     });
   }
   const openai = await accounts.openaiKey(tx);
@@ -165,11 +175,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       takes: CAP_OPENAI_KEY,
       reseal: (to) => ({ op: "openai_key_reseal", to }),
       put: (sealed) => ({ op: "openai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      record: async (tx, m, fingerprint) => {
-        const now = await accounts.openaiKey(tx);
-        const on = now && holding(now.sealedOn, m, fingerprint);
-        if (now && on) await accounts.putOpenaiKey(tx, { ...now, sealedOn: on });
-      },
+      record: keyRecord(accounts.openaiKey, accounts.putOpenaiKey, endpoint),
     });
   }
   for (const { id, name, address, sealedOn } of await connections(tx)) {
@@ -203,7 +209,7 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       reseal: (to) => ({ op: "onepassword_token_reseal", personId, to }),
       put: (sealed) => ({ op: "onepassword_token", personId, sealed }),
       record: async (tx, m, fingerprint) => {
-        const now = await token(tx, personId);
+        const now = await token(tx, personId, true);
         const on = now && holding(now.sealedOn, m, fingerprint);
         if (now && on) await putToken(tx, personId, { ...now, sealedOn: on });
       },
@@ -241,10 +247,11 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
           }
         },
         record: async (tx, m, fingerprint) => {
-          const held = await signinOf(tx, service, provider, personId);
+          const held = await signinOf(tx, service, provider, personId, true);
           held?.file.fill(0);
-          const sub = await subscription(tx, provider, personId);
-          if (!sub || held?.print !== fingerprint) return;
+          if (held?.print !== fingerprint) return;
+          const sub = await subscription(tx, provider, personId, true);
+          if (!sub) return;
           const sealedOn = [...sub.sealedOn.filter((x) => x.machineId !== m && x.machineId !== RUNNER_ID), { machineId: RUNNER_ID, fingerprint }, { machineId: m, fingerprint }];
           await putSubscription(tx, provider, personId, { ...sub, sealedOn: sealedOn.sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0)) });
         },
