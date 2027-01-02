@@ -144,9 +144,9 @@ whole workspace.
 
   Free     $0 a month    your own machines run the agents
                          $1 of our computers to start, no card
-  Solo    $20 a month    1,000 hours of computer time     25 agents at once
-  Team    $50 a month    2,000 hours of computer time    100 agents at once
-  Scale  $200 a month    8,600 hours of computer time    300 agents at once
+  Solo    $20 a month    $20 (666 hours) of computer time      25 agents at once
+  Team    $50 a month    $50 (1,666 hours) of computer time   100 agents at once
+  Scale  $200 a month    $200 (6,666 hours) of computer time  300 agents at once
 
 Hours are for the smallest computer. Unused time doesn't roll over. Prices are
 in US dollars, plus VAT where it applies, shown at checkout. Sold by Unlabored
@@ -165,8 +165,8 @@ Estimate a month on https://fleetd.sh/pricing: pick a computer size, how many
 agents run at once, the hours each works a day and the days a month. Agents
 sleep when they're idle, so a computer is billed only while its agent works.
 For example, 25 agents at once on 2 CPU, 4 GB, 3 hours a day for 22 days, is
-1,650 hours ($49.50) of computer time: the Solo plan, $20 a month, runs it, with
-$19.50 past the $30 it includes paid from credits ($39.50 in all).
+1,650 hours ($49.50) of computer time: no plan is needed — up to 25 agents at
+once run on credits, bought from $10 ($49.50 in all).
 
 
 SELF-HOSTED OR CLOUD
