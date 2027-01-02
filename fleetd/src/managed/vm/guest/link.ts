@@ -14,7 +14,8 @@ import { receive } from "../../hands/socket.ts";
 export type Asked = {
   pairs(): PairName[];
   space?(): Space;
-  make(make: Make): Promise<void>;
+  /** Once it is there, how long its folder took if this made one. */
+  make(make: Make): Promise<number | void>;
   end(pair: PairName): Promise<void>;
   secrets(pair: PairName, values: Secret[]): void;
   /** The workspace's private network in the pair's command box, on with its suffix or off. */
@@ -199,7 +200,7 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
       if (q.folder !== undefined && (q.folder === null || typeof q.folder !== "object")) throw new Error("folder: a repository at a commit");
       // Which places there are is for what makes the pair to say.
       if (q.work !== undefined && typeof q.work !== "string") throw new Error("work: where its folder shows");
-      await asked.make({
+      const folderMs = await asked.make({
         ...named(q),
         program: q.program,
         memoryMb: q.memoryMb as number | undefined,
@@ -209,6 +210,7 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
         folder: q.folder as Folder | undefined,
         work: q.work,
       });
+      if (typeof folderMs === "number") return { folderMs };
     } else if (q.ask === "end") await asked.end(named(q));
     else if (q.ask === "secrets") asked.secrets(named(q), secrets(q.values, "values"));
     else if (q.ask === "tailnet") {

@@ -44,9 +44,9 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
   const there = new Map<string, { make: number; pair: Pair; room: Room; open: Set<Duplex>; close(): void }>();
   const turns = new Map<string, Promise<void>>();
   /** One thing at a time for an agent, in the order asked. */
-  const turn = (agent: string, work: () => Promise<void>): Promise<void> => {
+  const turn = <T>(agent: string, work: () => Promise<T>): Promise<T> => {
     const mine = (turns.get(agent) ?? Promise.resolve()).then(work);
-    const settled = mine.catch(() => {}).then(() => {
+    const settled = mine.then(() => {}, () => {}).then(() => {
       if (turns.get(agent) === settled) turns.delete(agent);
     });
     turns.set(agent, settled);
@@ -78,8 +78,14 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
       if (was?.make === make.make) return;
       if (was && was.make > make.make) throw new Error(`agent ${make.agent} has a newer pair, its number ${was.make}`);
       await end(make.agent);
-      const { stand, ...rest } = await plan(make);
-      const pair = await all.make({ agent: make.agent, work: make.work, ...rest });
+      const { stand, fill, ...rest } = await plan(make);
+      let folderMs: number | undefined;
+      const timed = fill && (async (files: Files) => {
+        const began = performance.now();
+        await fill(files);
+        folderMs = Math.round(performance.now() - began);
+      });
+      const pair = await all.make({ agent: make.agent, work: make.work, ...rest, fill: timed });
       const name = { agent: make.agent, make: make.make };
       const upstream = createServer((socket) => void door(name, "model", socket.on("error", () => {})));
       try {
@@ -90,6 +96,7 @@ export function agents(all: Pairs, plan: (make: Make) => Promise<Plan>, door: (p
         await pair.end();
         throw error;
       }
+      return folderMs;
     }),
     // The end of an older making than the one that is there was done long ago.
     end: ({ agent, make }) => turn(agent, async () => {
