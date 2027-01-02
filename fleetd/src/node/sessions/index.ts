@@ -689,6 +689,8 @@ export class SessionService {
   #spawning = new Map<string, Promise<unknown>>();
   /** Sessions whose brief was copied for a start (`#firstMessage`) that hasn't ended or handed over yet (`#copyDone`). */
   readonly #copied = new Set<string>();
+  /** Sessions whose brief got shorter since their last start began: the program of that one has it as it was. */
+  readonly #olderBrief = new Set<string>();
   /** Worktree removals under way, by storage owner; aborted by an interrupt, as its agent goes on again (`#interrupt`). */
   #removing = new Map<string, AbortController>();
   /** The clean-up `freeWaiting` has under way. */
@@ -1461,8 +1463,11 @@ export class SessionService {
     if (frame) this.#machine(frame);
     if (c.row.summary.activeRunId) this.#active.add(id);
     else this.#active.delete(id);
-    // A program between turns still has its brief as it started with it, for when it compacts: the next one has it as it is now.
-    if (shorterBrief && !c.row.summary.activeRunId) this.#closeBetweenTurns(id, "a message that came with its brief was taken off it");
+    // A program still has its brief as it started with it, for when it compacts: the next one has it as it is now.
+    if (shorterBrief) {
+      this.#olderBrief.add(id);
+      if (!c.row.summary.activeRunId) this.#closeOlderBrief(id);
+    }
     if (c.row.local.legacyWaiting && c.row.summary.activeRunId) this.#releaseLegacy(id, c);
     return out;
   }
@@ -2415,6 +2420,7 @@ export class SessionService {
       if (moved) this.#closeForAccount(id);
       this.#takeNewTools(id, runId, saved);
       this.#closeSignedOut(id);
+      this.#closeOlderBrief(id);
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
@@ -2790,6 +2796,7 @@ export class SessionService {
     }
     await this.#scrubs.get(id);
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
+    this.#olderBrief.delete(id);
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
     // The account this start is for: a fallback to the workspace's key below still runs that account's turns.
@@ -3196,8 +3203,8 @@ exec /bin/sh "$@"
     return { program, args: codex.args(), env };
   }
 
-  /** The text of the session's first run, an agent's brief, for a start to hand over: nothing is taken off it from here
-   * until that start has ended or handed over (`#copyDone`). */
+  /** The text of the session's first run, an agent's brief, for a start to hand over: what is taken off it from
+   * here on may still go along until that start has ended or handed over (`#copyDone`). */
   #firstMessage(id: string): string | undefined {
     this.#copied.add(id);
     const first = this.store.runs(id)[0];
@@ -4492,6 +4499,10 @@ exec /bin/sh "$@"
    * there (Antigravity, Codex: `#newConversation`). */
   #closeForAccount(id: string): void {
     this.#closeBetweenTurns(id, "its next turn runs on another account");
+  }
+
+  #closeOlderBrief(id: string): void {
+    if (this.#olderBrief.has(id)) this.#closeBetweenTurns(id, "a message that came with its brief was taken off it");
   }
 
   #closeBetweenTurns(id: string, why: string): void {

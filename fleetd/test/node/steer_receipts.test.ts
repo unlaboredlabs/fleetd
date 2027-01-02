@@ -44,7 +44,18 @@ test("a start leaves its copy of the brief in a note for the next: the message t
   expect(inputs.inOneText("r1")).toBe(true);
   inputs.closeHeld("the agent ended before it took this in", true);
   expect(receipts.map((r) => r.stage)).toEqual(["queued", "unacknowledged"]);
-  expect(brief).toContain("and count them");
+  // The note can't be recalled; what later starts read has it no more.
+  expect(brief).toBe("the brief");
+});
+
+test("the message that came with the brief is sent again under another run while a start has the brief: it is that run's now, and no later start reads it in the brief", () => {
+  let brief = "the brief\n\nand count them";
+  const inputs = new Inputs("devbox", () => {}, [], { runId: () => "r1", cut: () => (brief = "the brief"), copied: () => true, atWork: () => false });
+  inputs.accept("r1", ["S1"], false, "and count them");
+  inputs.hold("r1");
+  inputs.accept("r2", ["S1"]);
+  expect(brief).toBe("the brief");
+  expect(inputs.held.map((i) => i.runId)).toEqual(["r1"]);
 });
 
 test("a steer sent while the initial host is starting survives the spawn commit", async () => {

@@ -93,12 +93,14 @@ export class Inputs {
       this.emit({ sessionId: this.sessionId, runId: i.from?.[steerId] ?? i.runId!, steerId, stage, at: nowIso(), ...(i.seenAt ? { seenAt: i.seenAt } : {}), ...more });
   }
 
-  /** Who waits for `i` hears that it is over, and is told "failed" or "withdrawn" only of words that go in no more: a
-   * message that came with the brief is taken off it, and one that can't be told apart there may still go along. */
+  /** `i` is over, and who waits for it hears so. What came with the brief is taken off it, so no later start reads it.
+   * "failed" and "withdrawn" are only told of words that go in no more, not of those that a copy of the brief or one
+   * that can't be told apart may still bring. */
   #over(i: Input, stage: SteerReceipt["stage"], reason?: string): void {
     const gone = stage === "failed" || stage === "withdrawn";
-    if (gone && this.#apart(i)) this.#cut(i);
-    else if (gone && i.steers.length && this.#isBrief(i)) {
+    const mayGo = gone && !this.#apart(i);
+    if (gone) this.#cut(i);
+    if (mayGo && i.steers.length && this.#isBrief(i)) {
       const brief = this.brief!.runId();
       const its = i.steers.filter((id) => (i.from?.[id] ?? i.runId) === brief);
       this.#tell({ ...i, steers: its }, "unacknowledged");
@@ -108,15 +110,16 @@ export class Inputs {
     i.steers = [];
   }
 
-  /** Whether what came with the brief can still be taken off it: not once a start has copied the whole, nor, while it is
-   * held, from a program at work or a note that a start left for the next. */
+  /** Whether what came with the brief goes in no more once it is taken off it: not where a start has copied the whole,
+   * nor, while it is held, where a program at work or a note that a start left for the next has it. */
   #apart(i: Input): boolean {
     return i.part !== undefined && !this.brief?.copied() && !(i.carrier === null && this.brief?.atWork()) && !this.held.some((n) => !isMessage(n) && n.text?.includes(i.part!));
   }
 
   #cut(i: Input): void {
-    this.brief?.cut(i.part!);
-    if (i.text !== undefined) i.text = without(i.text, i.part!);
+    if (i.part === undefined) return;
+    this.brief?.cut(i.part);
+    if (i.text !== undefined) i.text = without(i.text, i.part);
     delete i.part;
   }
 
@@ -158,7 +161,7 @@ export class Inputs {
       if (!i.steers.some((id) => steers.includes(id))) continue;
       i.steers = i.steers.filter((id) => !steers.includes(id));
       if (i.carrier !== null || i.steers.length || i.runs !== undefined) continue;
-      if (this.#apart(i)) this.#cut(i);
+      if (i.part !== undefined) this.#cut(i);
       else if (!this.#isBrief(i)) i.state = "closed";
     }
     this.all = this.all.filter((i) => i.carrier !== null || open(i));

@@ -601,17 +601,22 @@ test("the message that came with an agent's brief is taken back while both are h
   expect(compacted).not.toContain("and count them");
 });
 
-/** An agent on a person's own Google sign-in has its first start stopped. Returns what removes that sign-in. */
-async function onOwnSignin(): Promise<() => void> {
+/** A person's own Google sign-in: a launch that runs on it, and what removes it. */
+async function ownSignin() {
   await onAntigravity();
   const mine = join(config().home, "model-accounts", "google", "p_bbbbbbbb");
   mkdirSync(join(mine, "antigravity-cli"), { recursive: true });
   writeFileSync(join(mine, "antigravity-cli", "antigravity-oauth-token"), JSON.stringify({ token: { refresh_token: "r" } }), { mode: 0o600 });
   const modelAccount = { provider: "google", account: { kind: "person", personId: "p_bbbbbbbb" } };
-  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" }, { profile: "gemini", model: "gemini-4-neon", effort: "high", modelAccount, keyFallback: true });
+  return { launch: { profile: "gemini", model: "gemini-4-neon", effort: "high", modelAccount, keyFallback: true }, signOut: () => rmSync(mine, { recursive: true }) };
+}
+/** An agent on that sign-in has its first start stopped. Returns what removes it. */
+async function onOwnSignin(): Promise<() => void> {
+  const { launch, signOut } = await ownSignin();
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" }, launch);
   await interrupt("b1");
   await stoppedBy("b1");
-  return () => rmSync(mine, { recursive: true });
+  return signOut;
 }
 
 test("the message that came with an agent's brief is taken back, then the agent moves to the workspace's key: its brief goes along without it", async () => {
@@ -709,6 +714,67 @@ for (const by of ["a person", "its task's end"])
     expect(heard.length).toBe(1);
     expect(compactHook()).toContain("and count them");
   });
+
+for (const on of ["the workspace's key", "Claude"])
+  test(`a person stops an agent's first start, which then fails: the message that came with its brief goes in with no later start on ${on}`, async () => {
+    const own = on === "Claude" ? undefined : await ownSignin();
+    const held = Promise.withResolvers<void>();
+    const before = starts;
+    gate = held.promise;
+    const launch = firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" }, own?.launch).catch(() => {});
+    await until("its program to be starting", () => starts > before);
+    await interrupt();
+    gate = undefined;
+    held.reject(new Error("no room"));
+    await until("its end", () => run("b1")?.status === "interrupted" && row().local.pid === undefined);
+    expect(heard.length).toBe(0);
+    own?.signOut();
+    const text = await next("b2");
+    await launch;
+    expect(text).not.toContain("and count them");
+    if (own) expect(text).toContain("the second brief");
+    else {
+      expect(compactHook()).toContain("the second brief");
+      expect(compactHook()).not.toContain("and count them");
+    }
+  });
+
+test("a person stops an agent while a start has its brief, and that start comes up: its program has the message that came with it, the next one doesn't", async () => {
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+  await interrupt("b1");
+  await stoppedBy("b1");
+  await programGone();
+  const go = await startingNext("b2");
+  await interrupt();
+  const sent = send("b3", "what now");
+  await go();
+  await sent;
+  await completed("b3");
+  expect(heard.map((h) => h.run)).toEqual(["b1", "b3"]);
+  expect(compactHook()).toContain("and count them");
+  expect(await told("b1")).toEqual(["held", "unacknowledged"]);
+  expect(await next("b4")).toBe("go on");
+  expect(compactHook()).toContain("the second brief");
+  expect(compactHook()).not.toContain("and count them");
+});
+
+test("a person stops an agent whose program still has the run behind: the message that came with its brief is gone from the next turn's", async () => {
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+  await send("b2", "and then the sixth");
+  onInterrupt = async () => {
+    await ended("b1");
+    await emit({ RunStarted: { run_id: "b2" } });
+  };
+  void interrupt("b1").catch(() => {});
+  await until("the run behind to begin", () => run("b2")?.startedAt);
+  onInterrupt = () => ended("b2");
+  await interrupt();
+  await stoppedBy("b1", "b2");
+  expect(await told("b1")).toEqual(["held", "unacknowledged"]);
+  expect(await next("b3")).not.toContain("and count them");
+  expect(compactHook()).toContain("the second brief");
+  expect(compactHook()).not.toContain("and count them");
+});
 
 for (const older of [false, true])
   test(`a message that can't be told apart in an agent's brief stays with it${older ? ", also from an older node" : ""}: it can't be taken back, and its sender never hears that it won't go in`, async () => {
