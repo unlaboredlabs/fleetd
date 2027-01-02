@@ -2034,9 +2034,10 @@ export class Files {
     return true;
   }
 
-  #bring(path: string): void {
+  /** `alone`: without what is in it. */
+  #bring(path: string, alone = false): void {
     const { db } = this.state;
-    if (!db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ lot: this.#next(), path, ...split(path) }).changes) return;
+    if (!db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name)${alone ? "" : ` OR ${IN_IT}`})`).run({ lot: this.#next(), ...(alone ? {} : { path }), ...split(path) }).changes) return;
     this.lot();
     const work = this.tree.roots[0];
     if (work) {
@@ -2060,22 +2061,24 @@ export class Files {
   }
 
   /** Decides what of each folder kept in part goes to the other side, thing by thing, each whole or not at all: first the
-   * small ones, then those that are there already, then the smallest. The rest stays here. `most`: instead of each one's limit. */
+   * small ones, then those that are there already, then the smallest. The rest stays here, and so does one with a file over
+   * `fileMost`. `most`: instead of each one's limit. */
   fit(most?: Most): void {
     if (!this.#parts.length || !this.state.db.query(`SELECT 1 FROM file WHERE held = ${WAITS}${this.work ? ` AND NOT ${inIt(this.work.root.path)}` : ""} LIMIT 1`).get()) return;
     for (const part of this.#parts) this.#fit(part, most);
   }
   #fit({ rows, thing, small, most }: Kept, set?: Most): void {
     const { db } = this.state;
-    const all = new Map<string, { path: string; bytes: number; things: number; there: boolean; waits: boolean; came: boolean; way: boolean }>();
+    const all = new Map<string, { path: string; bytes: number; things: number; there: boolean; waits: boolean; came: boolean; way: boolean; large: boolean }>();
     for (const row of db.query<Pick<Row, "dir" | "name" | "kind" | "size" | "held">, []>(`SELECT dir, name, kind, size, held FROM file WHERE kind != 'gone' AND ${rows}`).iterate()) {
       const path = thing(pathOf(row));
       // One that others lie in goes always: without it they couldn't.
       const way = row.kind === "dir" && thing(`${path}/x`) !== path;
-      const one = all.get(path) ?? { path, bytes: 0, things: 0, there: false, waits: false, came: true, way };
+      const one = all.get(path) ?? { path, bytes: 0, things: 0, there: false, waits: false, came: true, way, large: false };
       one.bytes += row.size;
       one.things++;
       if (row.held !== CAME) one.came = false;
+      if (row.kind === "file" && row.size > this.fileMost) one.large = true;
       if (row.held === WAITS) one.waits = true;
       else if (row.held < WAITS) one.there = true;
       all.set(path, one);
@@ -2086,9 +2089,10 @@ export class Files {
       for (const one of things.sort((a, b) => Number(b.small) - Number(a.small) || Number(b.there) - Number(a.there) || a.bytes - b.bytes)) {
         const its = set ?? most(one.path);
         const free = left.get(its) ?? its;
-        if (one.way || (one.bytes <= free.bytes && one.things <= free.things)) {
+        if (one.way || (!one.large && one.bytes <= free.bytes && one.things <= free.things)) {
           left.set(its, { bytes: free.bytes - one.bytes, things: free.things - one.things });
-          this.#bring(one.path);
+          // What lies in a way is decided by itself, and what of it stays has to be known as that.
+          this.#bring(one.path, one.way);
         } else if (one.there || one.waits) this.#leave(one.path);
       }
       this.#needFit();
