@@ -2,7 +2,7 @@
 # CI's quick Linux checks, run before a push, for what changed since origin/main (committed or not):
 #
 #   scripts/check.sh              what the changes reach, less what an earlier pass still covers
-#   scripts/check.sh <check>...   these in full, changed or not: fleetd site desktop mobile qa
+#   scripts/check.sh <check>...   these in full, changed or not: fleetd engine site desktop mobile qa
 #   scripts/check.sh --background [<check>...]   the same, detached, its output in the git dir's fleetd-check.log
 #   scripts/check.sh --wait       waits for the background run to end, and prints its last line
 #
@@ -21,6 +21,8 @@
 #   nothing beside it: it passes if it passes there, and is named (fleetd/scripts/run_tests.ts). Any other failure, or
 #   a limit passed again alone, fails the check. CI's `fleetd` job runs every test, builds the binary and runs the
 #   black-box tests and the lab scenarios on it.
+# - engine, for a change under engine/: its type checks (tsc-rs and tsc --incremental), beside fleetd's. Not its tests: run
+#   those near the change by hand (engine/README.md); CI runs them all.
 # - site: a build of docs/site, the site's pages and links, and (for a change to the site's own files, not only to
 #   fleetd's paths, which `fleetd help` and the generated docs pages read) that the landing page fits every width.
 #   No personal identifiers and no supplier name of fleetd's computers where a person reads it run on every call; they
@@ -95,7 +97,7 @@ if [ -z "${FLEETD_HEAVY_SLOT:-}${FLEETD_CHECK_SLOT:-}" ]; then
   heavy=$(command -v fleetd-heavy || command -v fleetd-check-slot) && exec "$heavy" "$PWD/scripts/check.sh" "$@"
 fi
 
-all=(fleetd site desktop mobile qa)
+all=(fleetd engine site desktop mobile qa)
 for name in "$@"; do
   [[ " ${all[*]} " == *" $name "* ]] || { echo "unknown check: $name (checks: ${all[*]})" >&2; exit 2; }
 done
@@ -192,17 +194,18 @@ merged() {
 # The plan (fleetd/scripts/check_scope.ts): needed, the checks the changes touch, which a tree must pass to be pushed;
 # covered, those an earlier pass still covers whole; run_<check> with its fleetd_tests and qa_files, what to run of the
 # others; notes, what it skips and why.
-needed=() covered=() notes=() fleetd_tests=() fleetd_left=0 desktop_files=() desktop_tests='' qa_files=() run_fleetd='' run_site='' run_desktop='' run_mobile='' run_qa=''
+needed=() covered=() notes=() fleetd_tests=() fleetd_left=0 desktop_files=() desktop_tests='' qa_files=() run_fleetd='' run_engine='' run_site='' run_desktop='' run_mobile='' run_qa=''
 plan=$(cd fleetd && bun scripts/check_scope.ts plan "$checked_tree" "$base" "$marks") || {
   echo "check.sh: failed (fleetd/scripts/check_scope.ts couldn't plan the run)"
   exit 1
 }
 eval "$plan"
 if [ ${#named[@]} -gt 0 ]; then
-  run_fleetd='' run_site='' run_desktop='' run_mobile='' run_qa=''
+  run_fleetd='' run_engine='' run_site='' run_desktop='' run_mobile='' run_qa=''
   for name in "${named[@]}"; do
     case $name in
       fleetd) run_fleetd=1 fleetd_tests=(all) ;;
+      engine) run_engine=1 ;;
       site) run_site=full ;;
       desktop) run_desktop=all ;;
       mobile) run_mobile=1 ;;
@@ -257,7 +260,7 @@ run_mobile_check() {
   trap 'kill ${m_pids[@]+"${m_pids[@]}"} 2>/dev/null || true' INT TERM EXIT
   local vitest_args=()
   # Leave cores for other parts running alongside mobile; alone, use the full pool.
-  if [ -n "$run_fleetd$run_site$run_desktop$run_qa" ]; then
+  if [ -n "$run_fleetd$run_engine$run_site$run_desktop$run_qa" ]; then
     vitest_args=(--maxWorkers=2)
   fi
   m_start "in_mobile tsc-rs --noEmit -p ." in_mobile ./node_modules/.bin/tsc-rs --noEmit -p .
@@ -280,9 +283,19 @@ run_mobile_check() {
 }
 
 if [ -n "$run_mobile" ]; then
-  [ -n "$run_fleetd$run_site$run_desktop$run_qa" ] && echo "==> mobile: running beside the other checks"
+  [ -n "$run_fleetd$run_engine$run_site$run_desktop$run_qa" ] && echo "==> mobile: running beside the other checks"
   run_mobile_check >"$tmp/mobile.log" 2>&1 &
   mobile_pid=$!
+fi
+
+# The engine's type checks, by the tools and packages fleetd/ has installed.
+in_engine() { (cd engine && "$@"); }
+if [ -n "$run_engine" ]; then
+  step engine bun_install
+  beside engine in_engine ../fleetd/node_modules/.bin/tsc-rs -p tsconfig.json
+  beside engine in_engine ../fleetd/node_modules/.bin/tsc -p tsconfig.json --incremental --tsBuildInfoFile "$(git rev-parse --path-format=absolute --git-path engine-tsc.tsbuildinfo)"
+  # With fleetd's own checks to run too, those start beside them and both are waited for there.
+  [ -n "$run_fleetd" ] || settle
 fi
 
 if [ -n "$run_fleetd" ]; then
@@ -441,6 +454,7 @@ fi
 # later run that passes does.
 ran=()
 [ -n "$run_fleetd" ] && ran+=(fleetd)
+[ -n "$run_engine" ] && ran+=(engine)
 [ -n "$run_site" ] && ran+=(site)
 [ -n "$run_desktop" ] && ran+=(desktop)
 [ -n "$run_mobile" ] && ran+=(mobile)
