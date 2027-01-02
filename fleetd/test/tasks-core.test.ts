@@ -43,7 +43,7 @@ test("a self-hosted hub refuses hosted placement instead of using an available l
 test("the hub validates size and reports when the agent uses the workspace's own machine", async () => {
   const kit = tasksKit();
   const lead = { ...kit.lead, agent: { kind: "lead" as const } };
-  const spawn = (size: string) => decodeFrame({ id: "spawn", cwd: "/work", call: { op: "task_spawn", workstreamId: "W1", title: "Tests", kind: "read", prompt: "Test", size, fresh: true } }).call;
+  const spawn = (size: string) => decodeFrame({ id: "spawn", cwd: "/work", call: { op: "task_spawn", workstreamId: "W1", title: "Tests", kind: "read", prompt: "Test", size, fresh: true, computer: "full" } }).call;
   expect(() => spawn("3/6")).toThrow("unknown variant");
   const call = spawn("8/16");
   expect(call.size).toBe("8/16");
@@ -54,6 +54,8 @@ test("the hub validates size and reports when the agent uses the workspace's own
   expect(next).toContain("ignored");
   expect(task).not.toHaveProperty("size");
   expect(task).not.toHaveProperty("fresh");
+  expect(task).not.toHaveProperty("computer");
+  expect(kit.ports.launches[0]?.request).not.toHaveProperty("computer");
   expect(kit.ports.launches[0]?.request).not.toHaveProperty("fresh");
 });
 

@@ -428,7 +428,7 @@ test("the change tool keeps the pull_request wire op and the GitHub hand-in line
   // Snapshots of the unchanged lead tools and review prompt.
   const hash = (v: unknown) => new Bun.CryptoHasher("sha256").update(JSON.stringify(v)).digest("hex");
   expect(overLimits(toolList("worker").tools)).toEqual([]);
-  expect(hash(toolList("lead"))).toBe("8aeb1f96a17bcfcc439cfac89d12286e7ce6538209ef8353ebf1ec2963bf97e3");
+  expect(hash(toolList("lead"))).toBe("4655ed525aee5bf2bea8a19bb739af9856ccd3ea06abce58182a51e0f6063b4b");
   const briefs = (["write", "read", "review"] as const).map(kind => renderTaskPrompt(set, { ...input, task: { ...task, kind }, git }));
   expect(briefs[0]!.system).toContain(`git rebase origin/${branch}`);
   expect(briefs[0]!.system).toContain("With a GitHub origin, push and open a ready PR against main.");

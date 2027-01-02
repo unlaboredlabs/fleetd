@@ -454,6 +454,7 @@ async function launchTask(service: Service, team: string, task: Task, holder: st
       ...(got.onepassword !== undefined ? { onepassword: got.onepassword } : {}),
       ...(got.place !== undefined ? { place: got.place } : {}),
       ...(got.size !== undefined ? { size: got.size } : {}),
+      ...(m === RUNNER_ID && task.computer ? { computer: task.computer } : {}),
       ...(m === RUNNER_ID && task.fresh ? { fresh: true } : {}),
       ...(mcp !== undefined ? { mcp } : {}),
       // A check on screens works through its desktop alone: no shell, no files, no code. Its app opens on that desktop.

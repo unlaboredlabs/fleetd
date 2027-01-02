@@ -12838,6 +12838,8 @@ export type Task = {
   /** The files the lead said a writer will change (`spawn_agent` `paths`), matched against later work. */
   paths?: string[];
   placement?: "hosted" | "own";
+  /** Requested for a managed agent on fleetd's computers. */
+  computer?: "full";
   size?: "2/4" | "4/8" | "8/16";
   fresh?: boolean;
   /** The PR a review task reviews. Required at spawn for review; absent on older rows (hub-spawned judges). */

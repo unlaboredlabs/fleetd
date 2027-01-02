@@ -216,7 +216,7 @@ export type Follower = {
   apply(tx: Tx, event: HubEvent): Promise<void>;
 };
 
-export type NewTask = Pick<Task, "projectRef" | "workstreamId" | "title" | "kind" | "prompt"> & Partial<Pick<Task, "profile" | "placement" | "size" | "fresh" | "routine" | "helperOf" | "repoId" | "qa" | "pr" | "paths">> & { notDuplicateOf?: string[]; chip?: ModelChip; chips?: ModelChip[] };
+export type NewTask = Pick<Task, "projectRef" | "workstreamId" | "title" | "kind" | "prompt"> & Partial<Pick<Task, "profile" | "placement" | "computer" | "size" | "fresh" | "routine" | "helperOf" | "repoId" | "qa" | "pr" | "paths">> & { notDuplicateOf?: string[]; chip?: ModelChip; chips?: ModelChip[] };
 
 export type Tasks = {
   /** Numbers the task (`T<n>`) and stores it queued; `start` is what runs it. */

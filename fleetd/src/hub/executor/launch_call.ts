@@ -71,6 +71,7 @@ export type LaunchOptions = {
   isolated?: boolean;
   /** Where the slot board placed it: its machine's own slots ("local"), or a hosted provider's box. */
   place?: string;
+  computer?: SessionLaunch["computer"];
   size?: { cpu: number; memGb: number };
   fresh?: boolean;
   /** This model and effort in place of the profile's. */
@@ -173,6 +174,7 @@ export function launchCall(m: MachineId, input: LaunchInput, options: LaunchOpti
     ...(options.keyFallback ? { keyFallback: true as const } : {}),
     ...(options.onepassword !== undefined ? { onepassword: options.onepassword } : {}),
     ...(options.place !== undefined ? { place: options.place } : {}),
+    ...(options.computer !== undefined ? { computer: options.computer } : {}),
     ...(options.size !== undefined ? { size: options.size } : {}),
     ...(options.fresh ? { fresh: true } : {}),
     ...(options.isolated ? { isolated: true } : {}),

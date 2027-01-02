@@ -7,7 +7,7 @@
    "lead": true,
    "worker": false,
    "browser": false,
-   "description": "Title: outcome, no ids. Match chips and review rules. Review needs pr. Full board queues. Results wake you. hosted: fleetd only. Use placement \"own\" for files, sign-ins, programs or devices on the bot's machine.",
+   "description": "Title by outcome, no IDs. Match chips and review rules. Review needs pr. Full board queues. hosted: fleetd only. Use own for local files, sign-ins, programs or devices.",
    "inputSchema": {
     "properties": {
      "kind": {
@@ -23,7 +23,7 @@
       "type": "string"
      },
      "notDuplicateOf": {
-      "description": "Refused ids (T12, C7).",
+      "description": "Refused IDs. Reason logged.",
       "items": {
        "maxLength": 300,
        "minLength": 1,
@@ -35,14 +35,13 @@
       "type": "array"
      },
      "notDuplicateWhy": {
-      "description": "Why distinct, logged.",
       "maxLength": 200,
       "minLength": 1,
       "pattern": "^[^\\r\\n]*$",
       "type": "string"
      },
      "paths": {
-      "description": "Planned edits (app/theme.ts, app/settings/**).",
+      "description": "Edit globs.",
       "items": {
        "maxLength": 500,
        "minLength": 1,
@@ -54,8 +53,9 @@
       "type": "array"
      },
      "placement": { "type": "string", "enum": ["hosted", "own"] },
+     "computer": { "type": "string", "enum": ["full"], "description": "Use only to run Docker, an Android emulator or a virtual machine." },
      "size": { "type": "string", "enum": ["2/4", "4/8", "8/16"], "description": "Hosted CPU/GB. Default 2/4." },
-     "fresh": { "type": "boolean", "description": "Clean, single-use hosted computer." },
+     "fresh": { "type": "boolean", "description": "Single-use hosted computer." },
      "pr": {
       "type": "string"
      },
@@ -3562,6 +3562,7 @@
     "expected": "a string"
    },
    "/placement": { "variants": ["hosted", "own"], "expected": "string or map" },
+   "/computer": { "variants": ["full"], "expected": "string or map" },
    "/size": { "variants": ["2/4", "4/8", "8/16"], "expected": "string or map" },
    "/fresh": { "expected": "a boolean" },
    "/pr": {

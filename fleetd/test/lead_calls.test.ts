@@ -20,6 +20,8 @@ test("a workspace on its own machines offers only own placement and no hosted jo
     const spawn = snapshot.tools.find((t) => t.name === "spawn_agent")!;
     expect(JSON.stringify(spawn).includes("hosted")).toBe(!own);
     expect(spawn.inputSchema.properties).toMatchObject({ placement: { enum: own ? ["own"] : ["hosted", "own"] } });
+    if (own) expect(spawn.inputSchema.properties).not.toHaveProperty("computer");
+    else expect(spawn.inputSchema.properties).toMatchObject({ computer: { enum: ["full"] } });
     expect(spawn.description).toContain("files, sign-ins, programs or devices");
   }
 });

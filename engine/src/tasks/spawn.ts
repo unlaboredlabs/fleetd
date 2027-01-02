@@ -79,6 +79,7 @@ export type SpawnInput = {
   title: string;
   kind: Task["kind"];
   placement?: Task["placement"];
+  computer?: Task["computer"];
   size?: Task["size"];
   fresh?: boolean;
   prompt: string;
@@ -162,6 +163,7 @@ export async function legacySpawn(tx: Tx, clock: Clock, r: ProjectRef, input: Sp
       and data ->> 'pr' is not distinct from ${input.pr ?? null}::text and coalesce((data ->> 'qa')::boolean, false) = ${input.qa ?? false}
       and data -> 'paths' is not distinct from ${input.paths ? JSON.stringify(input.paths) : null}::text::jsonb
       and data ->> 'placement' is not distinct from ${input.placement ?? null}::text
+      and data ->> 'computer' is not distinct from ${input.computer ?? null}::text
       and requested_size is not distinct from ${input.size ?? null}::text and coalesce(requested_fresh, false) = ${input.fresh ?? false}
       and reviewers is not distinct from ${reviewers}::text
       and not exists (select 1 from review_tasks where task_id = 'T' || tasks.n)
@@ -454,6 +456,7 @@ export async function spawn(service: Service, team: string, r: ProjectRef, input
         title: input.title,
         kind: input.kind,
         ...(input.placement && { placement: input.placement }),
+        ...(input.computer && { computer: input.computer }),
         ...(input.size && { size: input.size }),
         ...(input.fresh && { fresh: true }),
         prompt: input.prompt,

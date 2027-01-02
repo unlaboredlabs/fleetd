@@ -216,7 +216,7 @@ export function keptOut(only: readonly string[] | undefined, op: string): McpToo
 function ownMachines(snapshot: Snapshot): Snapshot {
   const tools = snapshot.tools.filter((t) => !t.name.startsWith("job_")).map((t) => {
     if (t.name !== "spawn_agent") return t;
-    const { size, fresh, ...properties } = t.inputSchema.properties as Record<string, unknown>;
+    const { computer, size, fresh, ...properties } = t.inputSchema.properties as Record<string, unknown>;
     properties.placement = { type: "string", enum: ["own"] };
     return { ...t, description: t.description.replace(" hosted: fleetd only.", ""), inputSchema: { ...t.inputSchema, properties } };
   });
