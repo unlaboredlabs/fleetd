@@ -15,6 +15,7 @@
 // - mobile: app/mobile, every file outside it that app/mobile imports (transitively: app/desktop/src/shared, fleetd,
 //   site/cloudflare), and the repo files its config and tests read (.github/workflows/mobile-release.yml,
 //   .github/release/minor).
+// - engine: a change under engine/. Its two type checks alone; CI runs its tests.
 // - qa: app/desktop's renderer, fixtures and QA screens; app/desktop/qa/touched.ts picks the few nearest screens.
 //
 // A pass is "<tree> <base> <check>": the check passed on the tree, whose change is what it holds against the base (the
@@ -28,7 +29,7 @@ import { dirname, join, relative, resolve } from "node:path";
 
 const FLEETD = resolve(import.meta.dir, "..");
 const REPO = resolve(FLEETD, "..");
-export const CHECKS = ["fleetd", "site", "desktop", "mobile", "qa"] as const;
+export const CHECKS = ["fleetd", "engine", "site", "desktop", "mobile", "qa"] as const;
 export type Check = (typeof CHECKS)[number];
 
 /** The site's own files: a change to one builds the docs and runs every site check. */
@@ -346,6 +347,8 @@ export function mobileReads(repo = REPO): Set<string> {
 export type Parts = {
   /** Generated files, migrations, the type check, and these tests; `left`, how many more the change reaches. */
   fleetd?: { run: string[]; left: number };
+  /** The engine's type checks. */
+  engine?: true;
   /** "full": the docs build and every site check; "help": all but the layout check, for `fleetd help`'s commands. */
   site?: "full" | "help";
   /** The changed files under app/desktop, relative to it: its lint reads them, and its unit tests are those they reach,
@@ -361,6 +364,7 @@ export function partsFor(changed: readonly string[], repo = REPO, getMobile?: ()
   if (changed.length === 0) return parts;
   const fleetd = changed.filter(under(scopePaths(repo)));
   if (fleetd.length > 0) parts.fleetd = nearest(fleetd, repo);
+  if (changed.some(under(["engine"]))) parts.engine = true;
   if (changed.some(under(SITE))) parts.site = "full";
   else if (fleetd.length > 0) parts.site = "help";
   const app = changed.filter(under(["app/desktop"])).map((p) => p.slice("app/desktop/".length));
@@ -477,8 +481,9 @@ export function shell(p: Plan): string {
     notes.push(`${check}: passed on ${short(n!.pass)}; runs only for what it hasn't seen: ${some}`);
   }
   const lines = [`needed=${list(p.needed)}`, `covered=${list(Object.keys(p.covered))}`, `notes=${list(notes)}`];
-  const { fleetd, site, desktop, mobile, qa } = p.run;
+  const { fleetd, engine, site, desktop, mobile, qa } = p.run;
   if (fleetd !== undefined) lines.push("run_fleetd=1", `fleetd_tests=${list(fleetd.run.map((t) => `./${t}`))}`, `fleetd_left=${fleetd.left}`);
+  if (engine) lines.push("run_engine=1");
   if (site !== undefined) lines.push(`run_site=${site}`);
   if (desktop) lines.push("run_desktop=1", `desktop_files=${list(desktop.files)}`, `desktop_tests=${desktop.all ? "all" : ""}`);
   if (mobile) lines.push("run_mobile=1");

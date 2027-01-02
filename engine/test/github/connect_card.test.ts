@@ -2,7 +2,7 @@
 // reach waits on the card, which settles once a read of the team's installations reaches it (an install, its Test, a
 // repository added on GitHub), and the lead is woken to add that repo. Against the stand-in GitHub.
 import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
-import type { ChatMessage } from "fleetd/contracts";
+import type { ChatMessage, PersonId } from "fleetd/contracts";
 import type { Tx } from "../../src/area.ts";
 import { add, ensure } from "../../src/chat/messages.ts";
 import { ports as chatPorts } from "../../src/chat/ports.ts";
@@ -12,7 +12,8 @@ import { createRepo } from "../../src/github/create.ts";
 import type { Instance } from "../../src/instance.ts";
 import { connectsLanded } from "../../src/leads/connects.ts";
 import { open, seal } from "../../src/vault/team_keys.ts";
-import { BASE_DOMAIN, database, instance, project, team, type TestDb, stopWith } from "../harness.ts";
+import { byPerson, viewing } from "../../src/viewer.ts";
+import { BASE_DOMAIN, database, instance, limitBot, project, team, type TestDb, stopWith } from "../harness.ts";
 import { bound, type StandIn, standIn, deliverWebhook } from "./standin.ts";
 
 let now = Date.UTC(2031, 4, 6, 12, 0);
@@ -72,6 +73,21 @@ test("once GitHub reaches the repo its card settles and its lead is told to add 
   expect(await deliver("installation_repositories", { action: "added", installation: { id: 21 } })).toBe(204);
   expect(await settled(api)).toBe(true);
   expect(await woken()).toEqual(["p3 - GitHub is connected and reaches acme/api"]);
+});
+
+test("a limited bot's card settles too when whoever connects GitHub isn't on that bot", async () => {
+  const cards = [await asks("p1", "acme/web"), await asks("p2", "acme/web")];
+  await limitBot(db, a, bot("p2"), []);
+  try {
+    await bound(db.admin, a, { id: 21, account: "acme" });
+    await viewing(byPerson("bob" as PersonId), () => testApp(deps, one.service, a));
+    // fleetd's own next read finds nothing new.
+    await testApp(deps, one.service, a);
+    expect(await Promise.all(cards.map(settled))).toEqual([true, true]);
+    expect(await woken()).toEqual(["p1 - GitHub is connected and reaches acme/web", "p2 - GitHub is connected and reaches acme/web"]);
+  } finally {
+    await limitBot(db, a, bot("p2"));
+  }
 });
 
 test("an installation with no repository picked yet is GitHub connected, for a card that names none", async () => {

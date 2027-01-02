@@ -17,7 +17,7 @@ import { add } from "../../src/chat/messages.ts";
 import type { Instance } from "../../src/instance.ts";
 import { open, seal } from "../../src/vault/team_keys.ts";
 import { webOrigin } from "../../src/web/origin.ts";
-import { BASE_DOMAIN, database, instance, mcpClient, type TestDb, team, stopWith } from "../harness.ts";
+import { BASE_DOMAIN, database, instance, limitBot, mcpClient, type TestDb, team, stopWith } from "../harness.ts";
 import { GRANTED, type StandIn, standIn, githubPerson } from "./standin.ts";
 
 let now = Date.UTC(2031, 4, 6, 7, 8, 9);
@@ -567,4 +567,23 @@ test("no bot works on the account's repositories, or only an archived one: it is
   expect(await flagsTold("blog")).toEqual(["GitHub: initech was taken off this workspace"]);
   await one.service.db.transaction(a, (tx) => tx`delete from repos where project_id = 'old'`);
   await forget();
+});
+
+test("a limited bot working on the account's repositories is told too, when whoever's look finds it out isn't on that bot", async () => {
+  await connect(ada, "ada-gh");
+  gh.installs.push({ id: 61, account: "hooli", all: true, repos: ["hooli/pay"], permissions: WITH_MEMBERS });
+  gh.orgs.set("hooli", { admins: ["ada-gh", "zed-gh"], members: [] });
+  gh.reachable.set("ada-gh", [21, 31, 52, 61]);
+  expect((await bind("a", ada, 61)).status).toBe(200);
+  const hr = { machineId: "m1", projectId: "hr" };
+  await one.service.db.transaction(a, (tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('m1', 'hr', 'pay', 'm1', 'hr', 'github.com/hooli/pay')`);
+  await limitBot(db, a, hr, []);
+  await forget();
+  gh.orgs.set("hooli", { admins: ["zed-gh"], members: [] });
+  now += 11 * 60_000;
+  await bo.client.call<GithubAppTestOutput>("github_app_test");
+  expect(await rowsOf(a)).toContain(`61:${new Date(now).toISOString()}`);
+  const day = dayOf(now + 14 * DAY);
+  expect((await told()).filter((l) => l.text.includes("hooli")).map((l) => [l.bot, l.line])).toEqual([["hr", "train"]]);
+  expect((await said()).filter((l) => l.text.includes("hooli")).map((l) => [l.bot, l.flag])).toEqual([["hr", `GitHub: hooli ends on ${day}`]]);
 });

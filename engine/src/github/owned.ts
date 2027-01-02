@@ -31,6 +31,7 @@ import { settingsPath } from "fleetd/shared/settings_path";
 import { isoMs } from "fleetd/hub/store/time";
 import type { Tx } from "../area.ts";
 import type { Config } from "../config.ts";
+import { forEveryBot } from "../hidden.ts";
 import { webAddress } from "../web/origin.ts";
 import type { Github } from "./client.ts";
 
@@ -169,7 +170,10 @@ const ownersBot = (tx: Tx) => tx<Bot[]>`
  * to), each once per state of the 14 days begun at `sinceMs`: fleetd's own line in the bot's chat (the same state
  * said twice is one line), and its lead, where a newer line stands in for an older one not read yet.
  */
-async function tell(tx: Tx, clock: Clock, a: Account, sinceMs: number, line: Line): Promise<void> {
+const tell = (tx: Tx, clock: Clock, a: Account, sinceMs: number, line: Line): Promise<void> =>
+  forEveryBot(tx, "an account's end is every bot's that works on its repositories", () => tellBots(tx, clock, a, sinceMs, line));
+
+async function tellBots(tx: Tx, clock: Clock, a: Account, sinceMs: number, line: Line): Promise<void> {
   const working = await tx<Bot[]>`
     select r.machine_id, r.project_id from repos r
     where starts_with(lower(r.repo_key), ${`${HOSTS.github.key}/${a.account.toLowerCase()}/`})

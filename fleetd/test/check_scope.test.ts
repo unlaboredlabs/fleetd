@@ -223,6 +223,14 @@ describe("the fleetd tests a push waits for", () => {
   });
 });
 
+describe("engine scope", () => {
+  test("a change under engine/ runs its type checks and nothing else; any other change runs none of them", () => {
+    expect(partsFor(["engine/src/hidden.ts"])).toEqual({ engine: true });
+    expect(shell({ needed: ["engine"], run: { engine: true }, covered: {}, narrowed: {} })).toContain("run_engine=1");
+    expect(partsFor(["fleetd/src/hub/skills/index.ts", "docs/CONTRIBUTING.md"]).engine).toBeUndefined();
+  });
+});
+
 describe("desktop scope", () => {
   test("the lint reads the app's changed files; a hub file its tests read runs every unit test", () => {
     const app = "app/desktop/src/renderer/x.ts";

@@ -52,6 +52,7 @@ import { CAP_PROJECT_SETTINGS, CAP_WORKTREE_SETUP } from "fleetd/shared/node_lin
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import type { EnvSecretSaved } from "fleetd/shared/sessions";
 import { allows, append, type Caller, eventsFirst, isHuman, requireRole, together, type Tx, unknownProject } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { leadGet, wakeLead } from "../leads/lead_wakes.ts";
 import { locked } from "../leads/start.ts";
 import { requireHostedIdle } from "../machines/own.ts";
@@ -494,13 +495,16 @@ export async function mergeModeTo(tx: Tx, clock: Clock, project: ProjectSummary,
   await botsOnly(tx, project, "how its PRs merge");
   const r = { machineId: project.machineId, projectId: project.projectId };
   // One merge train per GitHub repo: every bot sharing one of this bot's repos goes the same way.
-  let changed = false;
-  for (const b of [r, ...(await sharers(tx, r))]) {
-    if ((await mergeModeOf(tx, b)) === mode) continue;
-    await setMode(tx, clock, b, mode);
-    changed = true;
-  }
-  return changed;
+  // Those the caller doesn't see too.
+  return await forEveryBot(tx, "a repo's one merge train is every bot's that has it", async () => {
+    let changed = false;
+    for (const b of [r, ...(await sharers(tx, r))]) {
+      if ((await mergeModeOf(tx, b)) === mode) continue;
+      await setMode(tx, clock, b, mode);
+      changed = true;
+    }
+    return changed;
+  });
 }
 
 /** Sets the bot's merge mode and tells its apps. */
