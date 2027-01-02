@@ -1,6 +1,6 @@
 // Chat, agent messages, approvals and requests (the hub's hub/chat, chat_pins, chat_sections, sidebar_order,
 // approvals, attention and steer's agent_messages): what the area serves. A project's chat is in ./messages.ts and
-// its tools in ./flow.ts, its search in ./find.ts, its pinned messages in ./pins.ts, a person's chat list in
+// its tools in ./flow.ts, its search in ./find.ts, its pinned messages in ./pins.ts, a person's inbox in ./inbox.ts, a person's chat list in
 // ./prefs.ts, requests, approved commands and sign-in forms' dismissal and sweep in ./requests.ts, a session's tool prompts in ./prompts.ts (what they
 // reach elsewhere in ./prompt_hooks.ts), a command's check in ./cmd.ts, the event follower in ./follow.ts, and what
 // it reaches in other areas in ./ports.ts.
@@ -13,6 +13,7 @@
 // person; `LEAD_CALLS` (./lead_calls.ts) are the lead's
 // calls the leads area dispatches.
 import m202612261815_chat_unread from "../../migrations/202612261815_chat_unread.sql" with { type: "text" };
+import m202701012234_chat_inbox from "../../migrations/202701012234_chat_inbox.sql" with { type: "text" };
 import { type Area, type Job, outside, outsideJob, type Run } from "../area.ts";
 import { activityById, activityBySource, type ChatActivityEventData, type ChatActivityKind, type ChatActivityTone, emitActivityEvent, isChatVisible, isWaitingChatItem, type MemoryChange, type NewActivity, recordActivity, recordMemoryChanges } from "./activity.ts";
 import { cmdCheck, unclaimedResult } from "./cmd.ts";
@@ -20,6 +21,7 @@ import { agentMessages, chatAskDismiss, chatHistory, chatSend, chatStartNow, cha
 import { chatFind, FIND_INDEX_JOB, indexJob } from "./find.ts";
 import { FIND_MOVED_JOB, findMovedJob } from "./find_moved.ts";
 import { FOLLOW_JOB, follow, HELD_JOB, heldJob, wake } from "./follow.ts";
+import { INBOX_JOB, inboxAnswer, inboxJob, inboxList, inboxSet, inboxUndo } from "./inbox.ts";
 import { chatMentions, personCanSee } from "./mentions.ts";
 import { add, byId, finish, messageAt, needsYou, rememberedMessages, setMemoryRefreshed, setRemembered, setSetupChanged, showItem, whenWaits } from "./messages.ts";
 import { messagePin, messagePins } from "./pins.ts";
@@ -63,6 +65,10 @@ export const area: Area = {
     chat_sections_set: sectionsSet,
     sidebar_order_get: sidebarGet,
     sidebar_order_set: sidebarSet,
+    inbox_set: inboxSet,
+    inbox_list: inboxList,
+    inbox_answer: inboxAnswer,
+    inbox_undo: inboxUndo,
     agent_messages: agentMessages,
     requests_list: requestsList,
     approval_answer: approvalAnswer,
@@ -86,11 +92,12 @@ export const area: Area = {
     }),
     ...each(ITS_BOT, {
       [FIND_INDEX_JOB]: (run: Run, job: Job) => indexJob(run, job.data as { machineId: string; projectId: string }),
+      [INBOX_JOB]: outsideJob(inboxJob),
     }),
   },
   node: each(everyBot("a command's result names the request it answers, not the bot"), { gated_result: gatedResult, cmd_result: unclaimedResult }),
   sends: ["cmd_check", "gated_run", "gated_resume", "gated_task_target", "gated_task_run"],
   loops: ["chat", "approvals"],
   events: wake,
-  migrations: [{ name: "202612261815_chat_unread", sql: m202612261815_chat_unread }],
+  migrations: [{ name: "202612261815_chat_unread", sql: m202612261815_chat_unread }, { name: "202701012234_chat_inbox", sql: m202701012234_chat_inbox }],
 };

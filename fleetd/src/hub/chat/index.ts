@@ -40,7 +40,7 @@ import { show } from "../intake/attachments.ts";
 import { find, type FindQuery, keepIndex, showIndexed } from "./find.ts";
 import { tokensOf } from "./find_rules.ts";
 import { parts as partsOf } from "./parts.ts";
-import { addressedIds, closedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
+import { addressedIds, askedOrders, closedIds, markAnswers, openIds, replyAnswers } from "./answers.ts";
 import { askWaits } from "./asks.ts";
 import { answerFinder, readStored } from "./stored_answers.ts";
 import { messageFor } from "./whom.ts";
@@ -60,6 +60,8 @@ import {
   jsTake,
   type NewMessage,
   nudgeWaiting,
+  offersConnect,
+  openQuestions,
   PENDING_MS,
   personalMemory,
   type Reach,
@@ -70,6 +72,7 @@ import {
   waiters,
   waitingIn,
   MERGE_READY_SOURCE,
+  mayAsk,
   mergeAskOver,
   postedByHub,
   putAway,
@@ -77,9 +80,11 @@ import {
   waitsFor,
 } from "./rules.ts";
 import { dismissedAskWake, personRemovedWake } from "./lead_text.ts";
+import { workstreamsGet } from "../orders/workstreams.ts";
 import { ownerOn } from "../people/store.ts";
 import { putRead } from "../chat_reads/store.ts";
 import { type ConnectAsk, connectAsk } from "../../../../app/desktop/src/shared/contracts/connect.ts";
+import { greeting } from "../../../../app/desktop/src/shared/chatQuestions.ts";
 import { type UnseenChat, wroteHere } from "../../../../app/desktop/src/shared/chatUnseen.ts";
 
 /** Compact hidden-card stub emitted in `chat.message` when a settled card exceeds `EVENT_MESSAGE_MAX`, so live clients hide it without refetching an empty `chat_history` page. */
@@ -201,8 +206,12 @@ type StateParts = {
 /** The hub's chat, `chat(hub)`. */
 export const chat = (hub: Hub) => hub.area("chat", (h) => new Chat(h));
 
-/** Whether a part offers a Connect button still. */
-const offersConnect = (part: ChatPart): boolean => part.block?.kind === "ask" && part.block.connect !== undefined && part.dismissed !== true;
+/** Writes a message's row. Its `may_ask` (hub/inbox) falls to 0 once it asks nothing, and never rises again. */
+const WRITE = "UPDATE chat_messages SET data = ?1, may_ask = CASE ?3 WHEN 0 THEN 0 ELSE may_ask END WHERE n = ?2";
+
+/** This bot's own orders among `ids`, with their titles. */
+const ordersOf = (c: Database, r: ProjectRef, ids: readonly string[]): Map<string, string> =>
+  new Map([...workstreamsGet(c, ids)].filter(([, w]) => w.projectRef.machineId === r.machineId && w.projectRef.projectId === r.projectId).map(([id, w]) => [id, w.title]));
 
 /** Stored message `m`'s parts once what `open`, the same message as `questions` gives it, still asks waits for no answer: what was answered before stays as it was. */
 function openOver(m: ChatMessage, open: ChatMessage): ChatMessage["parts"] {
@@ -362,6 +371,7 @@ export class Chat {
       if (n.for !== undefined) message.for = n.for;
       if (n.client !== undefined) message.client = n.client;
       if (n.replyTo !== undefined) message.replyTo = n.replyTo;
+      if (n.inbox) message.inbox = true;
       if (n.item !== undefined) message.item = n.item;
       if (n.history !== undefined) message.history = n.history;
       this.stampFor(message);
@@ -386,10 +396,11 @@ export class Chat {
       this.answers(c, message, n.source, n.reach);
       // A `reply` always names what it answers, even when a later bubble of its words opens with no id.
       if (author === "lead" && message.addressed === undefined && n.addressed?.length) message.addressed = [...n.addressed];
-      c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), rowid);
+      c.query(WRITE).run(serialize(message), rowid, mayAsk(message) ? 1 : 0);
       if (!this.db.readonly) showIndexed(c, rowid, message);
       // Written here, so the chat is read up to it on each of the writer's devices. Their apps hear of it by the message
       // itself, so no `chat.reads` goes out.
+      if (author === "human" && message.replyTo) this.settled(message.replyTo.messageId, r);
       if (message.person && wroteHere(message, message.person.personId)) putRead(c, message.person.personId, r, seq);
       return { message, created: true };
     }
@@ -406,7 +417,8 @@ export class Chat {
       return;
     }
     const addressed = postedByHub(source) ? [] : (addressedIds(m) ?? this.reached(c, m, reach));
-    markAnswers(m, answerFinder(c, m));
+    const orders = askedOrders(m);
+    markAnswers(m, answerFinder(c, m), false, orders.length === 0 ? undefined : ordersOf(c, m.projectRef, orders));
     if (addressed !== undefined) m.addressed = addressed;
   }
 
@@ -824,14 +836,14 @@ export class Chat {
       if (!row) return undefined;
       const message = readStored(c, row.data);
       if (!f(message)) return undefined;
-      c.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), n);
+      c.query(WRITE).run(serialize(message), n, mayAsk(message) ? 1 : 0);
       if (!this.db.readonly) showIndexed(c, n, message);
       return message;
     });
   }
 
   put(message: ChatMessage): void {
-    this.db.conn.query("UPDATE chat_messages SET data = ?1 WHERE n = ?2").run(serialize(message), numberOf(message.messageId));
+    this.db.conn.query(WRITE).run(serialize(message), numberOf(message.messageId), mayAsk(message) ? 1 : 0);
     if (!this.db.readonly) showIndexed(this.db.conn, numberOf(message.messageId), message);
   }
 
@@ -971,6 +983,8 @@ export class Chat {
       this.put(message);
       out = message;
     }
+    // A stream that began before opt-in first asks its question when it finishes.
+    if (mayAsk(out) && this.inboxes().some((p) => p.sinceMs > Date.parse(out.createdAt))) this.stay(out.messageId);
     this.takenBack(out, final);
     this.announce(out);
     this.mirrorMentionReply(out);
@@ -1091,7 +1105,7 @@ export class Chat {
   }
 
   /** The chat_pending_cards index covers every open request, import and held memory line. */
-  private pendingCards(r: ProjectRef): ChatMessage[] {
+  pendingCards(r: ProjectRef): ChatMessage[] {
     return this.many(
       `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND (
          json_extract(data, '$.item.state') = 'open' OR json_extract(data, '$.vaultImport.state') = 'open'
@@ -1523,7 +1537,14 @@ export class Chat {
     for (const { machine_id: machineId, project_id: projectId } of chats) {
       const r = { machineId, projectId };
       const waiting = waitingIn(this.asked(r), this.pendingCards(r)).filter((m) => m.for?.personId === from.personId);
+      const there = new Set(waiting.map((m) => m.messageId));
+      for (const { messageId, for: who } of this.staying(r)) {
+        const kept = who?.personId !== from.personId || there.has(messageId) ? undefined : this.byId(messageId);
+        if (kept) waiting.push(kept);
+      }
       if (waiting.length === 0) continue;
+      // Asked before the new person switched the inbox on, they are still theirs.
+      if (this.inboxes().length > 0) for (const m of waiting) this.stay(m.messageId);
       for (const m of waiting) {
         m.for = to;
         m.updatedAt = this.nowTs();
@@ -1558,7 +1579,8 @@ export class Chat {
       .map((row) => row.p);
   }
 
-  private onHub(person: string): boolean {
+  /** Whether `person` is still on the workspace. */
+  onHub(person: string): boolean {
     return !!this.db.conn.query("SELECT 1 FROM people WHERE person_id = ? AND removed_ms IS NULL").get(person);
   }
 
@@ -1678,19 +1700,90 @@ export class Chat {
   }
 
   /**
-   * The lead's questions still open in the chat, oldest first: those that wait for an answer, and each Connect card still
-   * offered. Words connect no service, so whatever was said since, its card stays until it is connected, dismissed or
-   * taken back. A part of the same message that was answered is left empty.
+   * The lead's questions still open in the chat, oldest first: those that wait for an answer, each Connect card still
+   * offered (`openQuestions`), and those that stay for someone with the inbox on (`staying`).
    */
   questions(r: ProjectRef): ChatMessage[] {
-    const messages = this.asked(r);
-    const waiting = new Map(waitingQuestions(messages).map((m) => [m.messageId, m]));
-    return messages.flatMap((m) => {
-      const waits = waiting.get(m.messageId);
-      if (m.author !== "lead" || m.state !== "final" || !m.parts?.some(offersConnect)) return waits ?? [];
-      const rest = (part: ChatPart, i: number): ChatPart => (waits ? (waits.parts?.[i] ?? part) : { start: part.start, end: part.start, reply: "info" });
-      return { ...m, parts: m.parts.map((part, i) => (offersConnect(part) ? part : rest(part, i))) };
+    return this.withStaying(r, openQuestions(this.asked(r)));
+  }
+
+  /** The people with the inbox on, and since when. */
+  inboxes(): { personId: PersonId; sinceMs: number }[] {
+    return this.db.all<{ personId: PersonId; sinceMs: number }>("SELECT person_id AS personId, inbox_ms AS sinceMs FROM people WHERE inbox_ms IS NOT NULL AND removed_ms IS NULL");
+  }
+
+  /**
+   * The questions open for `person`, or for anyone, by the inbox's rule: one asked since they switched it on, or open for
+   * them then (`may_ask` 2), stays until it is answered, dismissed or taken back, whatever else is written and however
+   * long ago it was. None while nobody it waits on has the inbox on.
+   */
+  staying(r: ProjectRef, person?: PersonId): ChatMessage[] {
+    const on = this.inboxes().filter((p) => person === undefined || p.personId === person);
+    if (on.length === 0) return [];
+    const at: [string, string] = [r.machineId, r.projectId];
+    const rows = this.db.all<{ seq: number; created_ms: number; may_ask: number; data: string }>(
+      `SELECT seq, created_ms, may_ask, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND may_ask > 0 AND may_ask = 2
+       UNION ALL SELECT seq, created_ms, may_ask, data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND may_ask > 0 AND may_ask = 1 AND created_ms >= ?3`,
+      [...at, Math.min(...on.map((p) => p.sinceMs))],
+    );
+    const asked = rows.flatMap((row) => {
+      const m = readStored(this.db.conn, row.data);
+      const who = m.for && this.onHub(m.for.personId) ? m.for.personId : undefined;
+      return mayAsk(m) && on.some((p) => (who === undefined || who === p.personId) && (row.may_ask === 2 || row.created_ms >= p.sinceMs)) ? [m] : [];
     });
+    if (asked.length === 0) return [];
+    const replies = this.many(
+      `SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.replyTo.messageId') IS NOT NULL
+       AND json_extract(data, '$.replyTo.messageId') IN (SELECT value FROM json_each(?3))`,
+      ...at,
+      JSON.stringify(asked.map((m) => m.messageId)),
+    );
+    // A bot's hello waits for nobody; which message is one shows in the chat's first lines.
+    const hello = asked.some((m) => m.seq <= 2)
+      ? greeting(this.many("SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.history') IS NULL ORDER BY seq LIMIT 20", ...at))
+      : undefined;
+    return openQuestions([...asked, ...replies].sort((a, b) => a.seq - b.seq), hello ?? "");
+  }
+
+  private withStaying(r: ProjectRef, open: ChatMessage[]): ChatMessage[] {
+    const staying = this.staying(r);
+    if (staying.length === 0) return open;
+    const all = new Map([...open, ...staying].map((m) => [m.messageId, m]));
+    return [...all.values()].sort((a, b) => a.seq - b.seq);
+  }
+
+  /** The questions a reply, a dismissal or a merge can end: those of today's rule, and those that stay. */
+  private waitingAll(r: ProjectRef): ChatMessage[] {
+    return this.withStaying(r, waitingQuestions(this.asked(r)));
+  }
+
+  /** A reply answered message `id`: once nothing in it waits, no inbox's read looks at it again. */
+  private settled(id: string, r: ProjectRef): void {
+    if (this.inboxes().length === 0) return;
+    const m = this.byId(id);
+    if (!m || m.author !== "lead" || m.state !== "final") return;
+    const replies = this.many(
+      "SELECT data FROM chat_messages WHERE machine_id = ?1 AND project_id = ?2 AND json_extract(data, '$.replyTo.messageId') IS NOT NULL AND json_extract(data, '$.replyTo.messageId') = ?3 ORDER BY seq",
+      r.machineId,
+      r.projectId,
+      id,
+    );
+    if (openQuestions([m, ...replies], "").length === 0) this.db.conn.query("UPDATE chat_messages SET may_ask = 0 WHERE n = ?").run(numberOf(id));
+  }
+
+  private stay(id: string): void {
+    this.db.conn.query("UPDATE chat_messages SET may_ask = 2 WHERE n = ? AND may_ask = 1").run(numberOf(id));
+  }
+
+  /** `person` switches the inbox on: what is open for them now stays, with everything asked from now on. */
+  openInbox(person: PersonId, bots: ProjectRef[]): void {
+    for (const r of bots) {
+      for (const { messageId, for: who } of openQuestions(this.asked(r))) {
+        if (who === undefined || who.personId === person || !this.onHub(who.personId)) {
+          this.stay(messageId);
+        }
+      }
+    }
   }
 
   /**
@@ -1700,7 +1793,8 @@ export class Chat {
   private takenBack(said: ChatMessage, text: string): void {
     if (said.author !== "lead" || said.state !== "final" || said.history !== undefined || !text.includes("[closes m")) return;
     const ids = closedIds({ text, parts: partsOf(text) });
-    for (const open of ids.length === 0 ? [] : this.questions(said.projectRef)) {
+    if (!ids.length) return;
+    for (const open of this.questions(said.projectRef)) {
       if (!ids.includes(open.messageId) || open.seq >= said.seq) continue;
       const changed = this.update(open.messageId, (m) => {
         const parts = openOver(m, open);
@@ -1712,14 +1806,18 @@ export class Chat {
       });
       if (changed) this.announce(changed);
     }
+    // A withdrawn question retained only by a switched-off inbox needs no chat event, but must never reappear.
+    this.db.conn.query(`UPDATE chat_messages SET may_ask = 0 WHERE machine_id = ? AND project_id = ? AND seq < ? AND may_ask > 0
+      AND n IN (SELECT value FROM json_each(?)) AND json_extract(data, '$.state') = 'final' AND json_extract(data, '$.author') = 'lead'`)
+      .run(said.projectRef.machineId, said.projectRef.projectId, said.seq, JSON.stringify(ids.map(numberOf)));
   }
 
   /** Dismisses what part `part` of `message` still asks, a card or the lead's own words, and tells the lead. False when it no longer waits. */
-  dismissAsk(message: ChatMessage, part: number): boolean {
+  dismissAsk(message: ChatMessage, part: number, inbox = false): boolean {
     const own = message.parts?.[part];
     // An offered Connect card shows its button however much was written since.
-    const open = own && offersConnect(own) ? message : waitingQuestions(this.asked(message.projectRef)).find((m) => m.messageId === message.messageId);
-    return this.dismissed(message.projectRef, open ? this.dismiss(open, part) : []);
+    const open = inbox || (own && offersConnect(own)) ? message : this.waitingAll(message.projectRef).find((m) => m.messageId === message.messageId);
+    return this.dismissed(message.projectRef, open ? this.dismiss(open, part, inbox) : []);
   }
 
   /**
@@ -1739,9 +1837,9 @@ export class Chat {
   }
 
   /** Marks what `open`, a message as `waitingQuestions` gives it, still asks (in part `only`) dismissed. The words of each. */
-  private dismiss(open: ChatMessage, only?: number): string[] {
+  private dismiss(open: ChatMessage, only?: number, inbox = false): string[] {
     const { machineId, projectId } = open.projectRef;
-    const { words, over } = putAway(open, only);
+    const { words, over } = putAway(open, only, inbox);
     if (words.length === 0) return [];
     const latest =
       this.db.conn
@@ -1759,9 +1857,11 @@ export class Chat {
 
   /** PR `number` merged or closed: what the lead still asked the person about merging it waits for no answer, nor for a look. */
   mergeOver(r: ProjectRef, number: number, prUrl: string): void {
-    for (const { messageId } of waitingQuestions(this.asked(r))) {
+    const stay = new Set(this.staying(r).map((m) => m.messageId));
+    const ids = new Set([...waitingQuestions(this.asked(r)).map((m) => m.messageId), ...stay]);
+    for (const messageId of ids) {
       const changed = this.update(messageId, (m) => {
-        const parts = mergeAskOver(m, number, prUrl);
+        const parts = mergeAskOver(m, number, prUrl, stay.has(messageId));
         if (parts === undefined) return false;
         m.parts = parts;
         if (m.nudge && m.nudge.cleared === undefined) m.nudge.cleared = "expired";
@@ -1778,7 +1878,7 @@ export class Chat {
    */
   settleConnects(r: ProjectRef, has: (ask: ConnectAsk) => boolean): ConnectAsk[] {
     const got = new Map<string, ConnectAsk>();
-    for (const message of this.asked(r)) {
+    for (const message of this.withStaying(r, this.asked(r))) {
       if (message.author !== "lead" || message.state !== "final") continue;
       const waits = (part: ChatPart): ConnectAsk | undefined => {
         const ask = part.block?.kind === "ask" && part.dismissed !== true ? connectAsk(part.block) : undefined;

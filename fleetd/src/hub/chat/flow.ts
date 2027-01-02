@@ -38,6 +38,8 @@ import { ExecutorError } from "../executor/error.ts";
 import { executors } from "../executor/index.ts";
 import { fromExecutor, READ_TIMEOUT_MS } from "../executor/rules.ts";
 import { interruptNow } from "../executor/projects.ts";
+import { inbox } from "../inbox/index.ts";
+import { answered as alreadyAnswered } from "../inbox/rules.ts";
 import * as attachments from "../intake/attachments.ts";
 import { LEAD_FRESH_AFTER_MS, leads, RECENT_CHAT_ROWS } from "../leads/index.ts";
 import { archivedNote } from "../leads/lead_wakes.ts";
@@ -402,9 +404,10 @@ function writerOf(hub: Hub, caller: Caller, input: ChatSendInput): Writer {
 
 /**
  * `chat_send`: a message is stored at once, held until it is in the lead's session, then sent. The same
- * clientRequestId returns the stored message, and tries again to send it if it has not gone yet.
+ * clientRequestId returns the stored message, and tries again to send it if it has not gone yet. `fromInbox`: an answer from
+ * the person's inbox (hub/inbox).
  */
-export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Promise<ChatSendOutput> {
+export async function send(hub: Hub, caller: Caller, input: ChatSendInput, fromInbox = false): Promise<ChatSendOutput> {
   const r = input.projectRef;
   requireWriter(caller, input.by);
   requireRole(caller, "operate", r.machineId);
@@ -454,13 +457,17 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
     if (writer.author === "agent" && !chat(hub).allowAgent(caller.keyId)) {
       throw new ToolError("invalid", `This key wrote ${AGENT_PER_MINUTE} chat messages in the last minute.`, "Wait a minute, and put what you have in one message.");
     }
-    attachments.check(hub, caller, ids);
+    attachments.check(hub, caller, ids, fromInbox);
     await ensure(hub, r);
     // Only a lead message of this chat, or the person's own, is answered; any other names nothing, and the text goes
     // as it is. A tap on a check-in offer's button answers that offer, so the lead reads what the person said yes to.
     const tap = writer.author === "human" && input.replyTo === undefined ? offerTapped(hub, r, input.text) : undefined;
     const answered = input.replyTo ? repliedIn(hub, { projectRef: r, author: writer.author, replyTo: input.replyTo, ...(writer.person ? { person: writer.person } : {}) }) : tap?.message;
     const replyTo = answered ? (input.replyTo ?? tap?.replyTo) : undefined;
+    if (!fromInbox && replyTo && writer.author === "human") {
+      const item = `${replyTo.messageId}.${replyTo.part}`;
+      if (hub.db.conn.query("SELECT 1 FROM chat_inbox_answers WHERE machine_id = ? AND project_id = ? AND item = ? AND state NOT IN ('undone', 'dismissed')").get(r.machineId, r.projectId, item)) throw alreadyAnswered();
+    }
     // A link the person wrote is a site they gave their project: allowed before its lead reads the message.
     if (writer.author === "human") allowPasted(hub, r, input.text, writer.by);
     const added = chat(hub).add(r, {
@@ -473,6 +480,7 @@ export async function send(hub: Hub, caller: Caller, input: ChatSendInput): Prom
       ...(writer.person ? { person: writer.person } : {}),
       ...(writer.client ? { client: writer.client } : {}),
       ...(replyTo ? { replyTo } : {}),
+      ...(fromInbox ? { inbox: true } : {}),
       ...(resolved.mentions ? { mentions: resolved.mentions } : {}),
       ...(input.chips?.length ? { chips: input.chips } : {}),
       delivery: "queued",
@@ -1734,6 +1742,8 @@ export async function run(hub: Hub): Promise<void> {
   } catch (error) {
     console.warn("chat: owed research not resumed:", error);
   }
+  // Answers from an inbox that a restart kept from going out, and those still held.
+  void inbox(hub).start().catch((error) => console.warn("inbox: answers not sent:", error));
   // Held messages from before a restart, and every minute after, go when they can.
   void (async () => {
     while (!signal.aborted) {

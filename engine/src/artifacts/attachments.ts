@@ -208,6 +208,7 @@ export async function sweepUnused(tx: Tx, store: Objects, now: number): Promise<
   const stale = await tx<{ sha256: string }[]>`
     delete from attachments where n in (
       select n from attachments where workstream_id is null and project is null and created_ms < ${now - UNUSED_TTL_MS}
+        and not exists (select 1 from chat_inbox_answers a where a.state = 'held' and a.data -> 'attachments' @> jsonb_build_array(jsonb_build_object('attachmentId', 'F' || attachments.n)))
       order by created_ms limit ${UNUSED_AT_ONCE} for update skip locked)
     returning sha256`;
   for (const sha256 of new Set(stale.map((s) => s.sha256))) {
@@ -234,7 +235,8 @@ export async function sweepJob(run: Run): Promise<void> {
   const [left] = await tx`select 1 from attachment_uploads limit 1`;
   const [oldest] = await tx<{ at: string | null }[]>`select min(created_ms) as at from attachments where workstream_id is null and project is null`;
   const at = oldest?.at;
-  const unusedDue = at === null || at === undefined ? undefined : Math.max(0, Math.ceil((Number(at) + UNUSED_TTL_MS - now) / 1000) + 1);
+  // An old upload still held for Undo is skipped above. Don't spin until its answer goes out.
+  const unusedDue = at === null || at === undefined ? undefined : Math.max(1, Math.ceil((Number(at) + UNUSED_TTL_MS - now) / 1000) + 1);
   const due = unused.more ? 0 : Math.min(left ? SWEEP_EVERY_SECONDS : Number.POSITIVE_INFINITY, unusedDue ?? Number.POSITIVE_INFINITY);
   // This run's own row is leased: only the others waiting go.
   await tx`delete from jobs where kind = ${SWEEP_JOB} and (leased_until is null or leased_until < now())`;
@@ -858,17 +860,17 @@ export async function refs(tx: Tx, ids: readonly AttachmentId[]): Promise<Attach
 /**
  * Checks every attachment exists and was uploaded with the caller's key, before anything is placed. For a chat message
  * (`now`, its time) also with a key the same person had before they signed in again: one that has ended, its file not
- * yet with any message and no older than an unused upload is kept. Any other is refused alike, there or not.
+ * yet with any message and no older than an unused upload is kept. Inbox drafts also move between the person's active devices.
  */
-export async function check(tx: Tx, caller: Caller, ids: readonly AttachmentId[], now?: number): Promise<void> {
-  const fromBeforeSigningInAgain = async (id: AttachmentId) =>
+export async function check(tx: Tx, caller: Caller, ids: readonly AttachmentId[], now?: number, inbox = false): Promise<void> {
+  const ownUpload = async (id: AttachmentId) =>
     now !== undefined && isHuman(caller) && caller.person !== undefined &&
     (await tx`select 1 from attachments f join agent_keys k on k.key_id = f.by
-      where f.n = ${numberOf(id)} and f.project is null and f.workstream_id is null and f.created_ms >= ${now - UNUSED_TTL_MS}
-        and k.person_id = ${caller.person.personId} and k.kind = 'human' and k.revoked_ms is not null`).length > 0;
+      where f.n = ${numberOf(id)} and f.project is null and f.workstream_id is null and k.person_id = ${caller.person.personId} and k.kind = 'human'
+        and (${inbox} or (f.created_ms >= ${now - UNUSED_TTL_MS} and k.revoked_ms is not null))`).length > 0;
   for (const id of ids) {
     const r = await row(tx, id);
-    if (!r || (r.by !== caller.keyId && !(await fromBeforeSigningInAgain(id)))) throw new ToolError("not_found", `No attachment ${id}.`, "Upload it with attachment_put first; uploads expire after 24 h unused.");
+    if (!r || (r.by !== caller.keyId && !(await ownUpload(id)))) throw new ToolError("not_found", `No attachment ${id}.`, "Upload it with attachment_put first; uploads expire after 24 h unused.");
   }
 }
 

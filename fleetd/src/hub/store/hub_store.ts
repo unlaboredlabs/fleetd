@@ -85,6 +85,8 @@ export const BOT_TABLES = [
   "chat_message_pins",
   // How far each person has read its chat (hub/chat_reads).
   "chat_reads",
+  // Answers given in the inbox, held for Undo (hub/inbox).
+  "chat_inbox_answers",
   "chat_status_lines",
   "checklists",
   "leads",
@@ -152,6 +154,7 @@ export const FORGOTTEN = [
   "artifact_versions",
   "artifact_seen",
   "chat_reads",
+  "chat_inbox_answers",
 ] as const;
 
 /**

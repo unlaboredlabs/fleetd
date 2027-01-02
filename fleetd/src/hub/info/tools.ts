@@ -5,6 +5,7 @@ import { VERSION } from "../../shared/version.ts";
 import { isHuman, readable } from "../api/grants.ts";
 import type { Registry } from "../api/registry.ts";
 import { boxPublic } from "../auth/box_key.ts";
+import { inbox } from "../inbox/index.ts";
 import { people } from "../people/store.ts";
 import { allowsEverywhere } from "../people/tools.ts";
 import { BUSY_MAX, busy, channel } from "./index.ts";
@@ -30,6 +31,7 @@ export function register(tools: Registry): void {
       ...(boxPubKey === undefined ? {} : { boxPubKey }),
       busy: items.slice(0, BUSY_MAX),
       ...(ch === undefined ? {} : { channel: ch }),
+      ...(me !== undefined && inbox(hub).isOn(me.personId) ? { inbox: true } : {}),
       ...(fingerprint === undefined ? {} : { machineFingerprint: fingerprint }),
       ...(me === undefined ? {} : { me }),
       next:

@@ -151,10 +151,12 @@ export async function removeDevice(tx: Tx, who: PersonId, id: string): Promise<P
   return row && readDevice(row);
 }
 
-/** A removed person's phones go with them (the people area's `onPersonRemoved`, in the removal's transaction). */
+/** A removed person's phones go with them, and their inbox with the answers it still held (the people area's `onPersonRemoved`, in the removal's transaction). */
 export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
   await tx`delete from push_devices where person_id = ${personId}`;
   await tx`delete from chat_reads where person_id = ${personId}`;
+  await tx`delete from chat_inbox_answers where person_id = ${personId}`;
+  await tx`update people set inbox_ms = null, inbox_since_ms = null where person_id = ${personId}`;
 }
 
 /** Sets the team's push relay: undefined goes back to the default, an empty URL turns pushes off. */

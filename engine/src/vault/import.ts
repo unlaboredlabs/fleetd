@@ -18,7 +18,7 @@ import { cleanSites, FIELDS, hostOf, type VaultKind } from "fleetd/hub/vault/fie
 import { updateApp } from "fleetd/hub/vault/item";
 import { ToolError } from "fleetd/shared/errors";
 import { CAP_VAULT } from "fleetd/shared/node_link";
-import { allows, type Service, type Tx } from "../area.ts";
+import { allows, type Caller, type Service, type Tx } from "../area.ts";
 import { emitActivityEvent } from "../chat/activity.ts";
 import { ensureChat } from "../chat/flow.ts";
 import { add, announce, retell, update } from "../chat/messages.ts";
@@ -192,6 +192,13 @@ async function openProposal(tx: Tx, v: Viewer, id: string): Promise<Proposal> {
   if (row.state !== "open") throw new ToolError("invalid", `That import is ${row.state} already.`);
   const { messageId, ...card } = row.data;
   return { r, card, ...(messageId !== undefined ? { messageId } : {}) };
+}
+
+/** Dismisses proposal `id` for the person whose key `caller` is, in `tx` (an inbox's Dismiss). */
+export async function dismissImport(tx: Tx, clock: Service["clock"], caller: Caller, id: string): Promise<void> {
+  const v = await viewer(tx, caller);
+  if (v.person === undefined) throw new ToolError("forbidden", "Only a person imports from their 1Password.");
+  await settle(tx, clock, await openProposal(tx, v, id), "dismissed");
 }
 
 /** The person answered the proposal: its row and its card in the chat say so, and its lead is woken. */

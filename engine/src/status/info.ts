@@ -104,11 +104,12 @@ export async function busy(tx: Tx): Promise<HubBusyItem[]> {
 }
 
 export async function hubInfo({ tx, team, caller, service }: Call, input: HubInfoInput): Promise<HubInfoOutput> {
+  const person = isHuman(caller) ? caller.person?.personId : undefined;
   // All independent reads sent together in one round trip instead of a dozen sequential ones.
   const [allBusy, me, [count], boxPubKey] = await together(
     busy(tx),
-    isHuman(caller) && caller.person !== undefined ? getPerson(tx, caller.person.personId) : Promise.resolve(undefined),
-    tx<{ n: string }[]>`select count(*) as n from people where removed_ms is null`,
+    person !== undefined ? getPerson(tx, person) : Promise.resolve(undefined),
+    tx<{ n: string; inbox: boolean | null }[]>`select count(*) as n, bool_or(person_id = ${person ?? null} and inbox_ms is not null) as inbox from people where removed_ms is null`,
     // The apps probe the connection with hub_info: a box key that can't be opened leaves the key out, not the answer.
     boxPublicKey({ tx, service }).catch((error: unknown) => {
       console.error(`hub_info: team ${team}'s box key: ${error instanceof Error ? error.message : String(error)}`);
@@ -124,6 +125,7 @@ export async function hubInfo({ tx, team, caller, service }: Call, input: HubInf
     ...itself(service),
     ...(boxPubKey === undefined ? {} : { boxPubKey }),
     busy: items.slice(0, BUSY_MAX),
+    ...(count?.inbox ? { inbox: true } : {}),
     ...(leftOutTools().length === 0 ? {} : { leftOut: [...leftOutTools()] }),
     ...(me === undefined ? {} : { me }),
     next: items.length === 0 ? "Nothing runs: restarting the workspace now interrupts nothing." : "Restarting now cuts each busy item off; it carries on by itself once the workspace or node is back.",

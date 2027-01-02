@@ -13,12 +13,13 @@ import { allows, isoMs } from "../auth/index.ts";
 import { runnerOf } from "../machine_roles/places.ts";
 import { waitsOf } from "../machine_roles/screens.ts";
 import { live, runsOn } from "./live.ts";
+import { state } from "../chat/flow.ts";
 import { link } from "../link/index.ts";
 import { writeQueue } from "../queue/index.ts";
 import { steerTasks } from "../steer/index.ts";
 import { store } from "../store/hub_store.ts";
 import { TaskRecords } from "../tasks/records.ts";
-import { announce, closesAtOn, get, heldUntil, list, liveSessions, filePath, markAskedAgain, retentionOn, setRetention } from "./store.ts";
+import { announce, closesAtOn, get, heldUntil, list, liveSessions, filePath, markAskedAgain, retentionOn, save, setRetention } from "./store.ts";
 import { browserDownloadSend } from "./downloads.ts";
 import { adminEverywhereFix, allowsEverywhere, unknownMachine, unknownProject } from "../api/refusals.ts";
 export { adminEverywhereFix, allowsEverywhere, unknownMachine, unknownProject };
@@ -170,8 +171,9 @@ export const handedBackLine = (id: string) =>
  * back until the agent happens to send its next command: a running task at its next tool boundary, a task that ended
  * its turn waiting (on the person, a Monitor) continued with it, a lead straight in its thread as a steer is.
  */
-export async function tellHandedBack(hub: Hub, session: BrowserSession, by: string): Promise<void> {
-  const line = handedBackLine(session.sessionId);
+export const tellHandedBack = (hub: Hub, session: BrowserSession, by: string): Promise<void> => tellAgent(hub, session, by, "handback", handedBackLine(session.sessionId));
+
+async function tellAgent(hub: Hub, session: BrowserSession, by: string, why: string, line: string): Promise<void> {
   try {
     if (session.taskId !== undefined) {
       // A failed or cancelled task isn't started again for it.
@@ -180,11 +182,25 @@ export async function tellHandedBack(hub: Hub, session: BrowserSession, by: stri
       await steerTasks(hub).message({ projectRef: session.projectRef, by }, session.taskId, line);
     } else if (session.openedBy === undefined) {
       const thread = { machineId: leadThreadMachine(hub, session), threadId: session.threadId };
-      await writeQueue(hub).send(thread, line, `handback:${session.sessionId}:${crypto.randomUUID()}`, undefined, { mode: "boundary" });
+      await writeQueue(hub).send(thread, line, `${why}:${session.sessionId}:${crypto.randomUUID()}`, undefined, { mode: "boundary" });
     }
   } catch (e) {
-    console.warn(`screen ${session.sessionId} handed back, its agent not told: ${(e as Error).message}`);
+    console.warn(`screen ${session.sessionId}: ${why}, its agent not told: ${(e as Error).message}`);
   }
+}
+
+/** What a session's agent is told when the person won't take its screen over. */
+export const declinedLine = (id: string) =>
+  `The person dismissed your request to take over screen ${id}: they won't do it now. Go on without it if you can, or say what is left undone.`;
+
+/** A person dismisses the request to take screen `id` over: it stays its agent's, asks no more, and the agent is told. */
+export function dismissTakeover(hub: Hub, caller: Caller, id: string): void {
+  const session = personsScreen(hub, caller, id, "dismisses a request to take over");
+  if (session.state !== "live" || session.control !== "agent" || session.takeoverReason === undefined) return;
+  const { takeoverReason: _, ...rest } = session;
+  save(hub, rest);
+  state(hub, session.projectRef);
+  void tellAgent(hub, session, person(caller), "declined", declinedLine(id));
 }
 
 /**
