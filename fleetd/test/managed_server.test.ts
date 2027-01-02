@@ -1,14 +1,16 @@
 // The program on a server (src/managed/server): its orders, permits and memory against the test pair's pool with
 // stand-in machines and a clock of the test's, then its real link and its real commands against a local socket.
 import { afterEach, expect, jest, setDefaultTimeout, test } from "bun:test";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fetched, pinned } from "../src/managed/server/files.ts";
 import { clock as hostClock, disks, room as hostRoom } from "../src/managed/server/host.ts";
-import { keepLink, keptStay, readLine, serverLink } from "../src/managed/server/link.ts";
+import { CLOSED_WHY, keepLink, keptStay, readLine, serverLink } from "../src/managed/server/link.ts";
 import { vmLinks } from "../src/managed/server/vmlink.ts";
 import { FREEZE_WITHIN_MS, HOST_MB, LEAVE_WITHIN_MS, type Room, Server, START_MS, VM_MB } from "../src/managed/server/server.ts";
+import { vms as realVms } from "../src/managed/vm/hypervisor.ts";
 import { PERMIT_MS, type Poolward, poolward, type Report, SAID_CHARS, type Serverward, serverward } from "../src/shared/managed/server.ts";
 import { encode, Reader } from "../src/shared/managed/wire.ts";
 import { type Faults, FakePool, link } from "./fake-managed.ts";
@@ -649,7 +651,7 @@ function service() {
   type Socket = { send(b: Uint8Array): number; close(code?: number): void; getBufferedAmount(): number };
   /** Dials of the server's own link, and of its machines' streams (the address has more behind it). */
   const dials: { authorization: string | null; messages: Poolward[]; closed?: number; socket?: Socket }[] = [];
-  const streams: { path: string; authorization: string | null; got: Uint8Array[]; closed?: number; socket?: Socket }[] = [];
+  const streams: { path: string; authorization: string | null; why: string | null; got: Uint8Array[]; closed?: number; socket?: Socket }[] = [];
   /** `first`: what a machine's stream is sent the moment it opens. */
   const at: { refuse: boolean; first?: Uint8Array } = { refuse: false };
   const listening = Bun.serve<{ dial?: (typeof dials)[number]; stream?: (typeof streams)[number] }, never>({
@@ -659,7 +661,7 @@ function service() {
       if (at.refuse) return new Response("no such server", { status: 401 });
       const path = new URL(request.url).pathname;
       const authorization = request.headers.get("authorization");
-      const data = path.includes("/vm/") ? { stream: { path, authorization, got: [] } } : { dial: { authorization, messages: [] } };
+      const data = path.includes("/vm/") ? { stream: { path, authorization, why: request.headers.get(CLOSED_WHY), got: [] } } : { dial: { authorization, messages: [] } };
       if (data.stream) streams.push(data.stream);
       else dials.push(data.dial!);
       return server.upgrade(request, { data }) ? undefined : new Response("", { status: 400 });
@@ -755,6 +757,126 @@ test("a machine's stream is joined byte for byte, made again after either end dr
   expect(streams.length).toBe(4);
   expect(log.join("\n")).not.toMatch(/hunter[23]/);
 }, 20_000);
+
+/** A machine's stream that gives a silent link up after `silentMs`. */
+function silentRig(silentMs: number) {
+  const { streams, at, url } = service();
+  const path = join(folder(), "run", "link");
+  keepLink(path, readLine(JSON.stringify({ url, server: "s1", secret: "hunter2-hunter2" })), 0);
+  const vms = new FakeVms();
+  vms.plant("vabc");
+  ends.push(vmLinks(path, vms, 2, () => {}, silentMs)({ workspace: "w1", part: 1, number: 3 }, "vabc"));
+  const pair = async (i: number) => {
+    await until(() => streams[i]?.socket && vms.streams[i]);
+    return { service: streams[i]!, machine: vms.streams[i]!.stream };
+  };
+  return { streams, at, vms, pair };
+}
+const BIG = new Uint8Array(600 << 10).fill(7);
+
+test("a machine that takes and says nothing while its link is held back is given up, and the next dial says why", async () => {
+  const { streams, pair } = silentRig(600);
+  const { service: there, machine } = await pair(0);
+  expect(there.why).toBeNull();
+  machine.stuck = true;
+  there.socket!.send(BIG);
+  const second = await pair(1);
+  expect(machine.closed).toBe(true);
+  expect(second.service.why).toMatch(/^the machine took and said nothing for \d+ s; open \d+ s; for the machine 614400 bytes, taken never; for the service 0 bytes, said never; closed \d+ s ago$/);
+  // The new one works, and stays.
+  second.service.socket!.send(Uint8Array.of(1));
+  await until(() => size(second.machine.got) === 1);
+  await Bun.sleep(1_500);
+  expect(streams.length).toBe(2);
+});
+
+test("a machine that doesn't take a small piece is given up too, though the service answers every ping", async () => {
+  const { pair } = silentRig(600);
+  const { service: there, machine } = await pair(0);
+  // Nothing waits for it: silence alone is no reason.
+  await Bun.sleep(1_500);
+  expect(machine.closed).toBe(false);
+  machine.stuck = true;
+  there.socket!.send(new Uint8Array(1_024));
+  const second = await pair(1);
+  expect(machine.closed).toBe(true);
+  expect(second.service.why).toMatch(/^the machine took and said nothing for \d+ s; .*for the machine 1024 bytes, taken never;/);
+});
+
+test("a machine that is slow but lives keeps its link: one that takes a little now and then, and one that only speaks", async () => {
+  const { streams, pair } = silentRig(600);
+  const { service: there, machine } = await pair(0);
+  machine.stuck = true;
+  const write = machine.write.bind(machine);
+  machine.write = async (bytes) => {
+    await write(bytes);
+    await Bun.sleep(300);
+  };
+  for (let i = 0; i < 8; i++) there.socket!.send(BIG.subarray(0, 100 << 10));
+  // Three times the silence it is allowed, with a word each 200 ms and nothing taken.
+  for (let i = 0; i < 9; i++) {
+    machine.say(Uint8Array.of(i));
+    await Bun.sleep(200);
+  }
+  expect(machine.got.length).toBe(0);
+  // Then it takes one piece each 300 ms, and says nothing.
+  machine.stuck = false;
+  await until(() => size(machine.got) === 800 << 10);
+  expect(streams.length).toBe(1);
+  expect(size(there.got)).toBe(9);
+});
+
+test("a machine that never takes the stream is given up", async () => {
+  const { streams, vms } = silentRig(600);
+  const real = vms.connect.bind(vms);
+  let asked = 0;
+  vms.connect = (name, port) => (asked++ === 0 ? new Promise(() => {}) : real(name, port));
+  await until(() => streams[1]?.socket && vms.streams[0]);
+  expect(streams[1]!.why).toMatch(/^the machine took and said nothing for /);
+});
+
+test("a connection to a machine that never answers is closed as it is given up", async () => {
+  const dir = folder();
+  mkdirSync(join(dir, "vabc"));
+  const open = new Set<Socket>();
+  let asked = 0;
+  const silent = createServer((socket) => {
+    open.add(socket.on("close", () => open.delete(socket)).on("error", () => {}));
+    socket.once("data", () => asked++);
+  });
+  await new Promise<void>((resolve) => silent.listen(join(dir, "vabc", "vsock"), resolve));
+  ends.push(() => silent.close());
+  const { vms } = silentRig(300);
+  vms.connect = realVms({ dir }).connect as unknown as typeof vms.connect;
+  await until(() => asked >= 3);
+  expect(open.size).toBeLessThanOrEqual(1);
+});
+
+test("what was for a machine that couldn't be connected to doesn't count as taken", async () => {
+  const { streams, at, vms } = silentRig(25_000);
+  at.first = Uint8Array.of(1, 2, 3);
+  const real = vms.connect.bind(vms);
+  let asked = 0;
+  vms.connect = async (name, port) => {
+    if (asked++) return real(name, port);
+    await Bun.sleep(100);
+    throw new Error("not now");
+  };
+  await until(() => streams[1]?.socket);
+  expect(streams[1]!.why).toMatch(/^the machine doesn't take the stream; .*for the machine 3 bytes, taken never;/);
+});
+
+test("a machine's end that is over while its link is held back is joined again without waiting for the silence", async () => {
+  const { pair } = silentRig(25_000);
+  const { service: there, machine } = await pair(0);
+  machine.stuck = true;
+  for (let i = 0; i < 50; i++) there.socket!.send(BIG);
+  await Bun.sleep(200);
+  machine.close();
+  const at = Date.now();
+  expect((await pair(1)).service.why).toMatch(/^the machine's end is over; /);
+  expect(Date.now() - at).toBeLessThan(15_000);
+});
 
 test("the link: its first word is a report, a cut is dialed again, an unreadable message ends it, a refusal is final", async () => {
   const r = rig();
