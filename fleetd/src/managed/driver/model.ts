@@ -1,4 +1,5 @@
 import { grokModelCatalog } from "../../node/runner/host/grok_relay.ts";
+import { UNANSWERED } from "../../shared/managed/machine.ts";
 import { MANAGED_STEP, type RunUsage } from "../../shared/sessions.ts";
 import { GOOGLE_MODEL, geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
@@ -90,21 +91,18 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
     const bytes = typeof body === "string" ? body : again && request.body ? await request.bytes() : request.body;
     const from = Date.now();
     const post = async (n = 0): Promise<Response> => {
+      const answer = await fetch((relay?.url ?? "http://localhost") + pathname + search, {
+        unix: relay ? undefined : upstream, method: request.method, headers, body: bytes, redirect: "manual",
+        signal, timeout: false, decompress: grokModels,
+      });
+      if (!answer.headers.has(UNANSWERED)) return answer;
+      const done = signal.aborted || n === REPEATS.most || Date.now() - from > REPEATS.withinMs ? undefined : again?.();
+      if (!done) throw new Error("its connection broke before any answer");
+      headers.set(REPEAT, `${n + 1} ECONNRESET`);
       try {
-        return await fetch((relay?.url ?? "http://localhost") + pathname + search, {
-          unix: relay ? undefined : upstream, method: request.method, headers, body: bytes, redirect: "manual",
-          signal, timeout: false, decompress: grokModels,
-        });
-      } catch (error) {
-        const done = signal.aborted || n === REPEATS.most || Date.now() - from > REPEATS.withinMs ? undefined : again?.();
-        if (!done) throw error;
-        const { code, name } = error as Error & { code?: unknown };
-        headers.set(REPEAT, `${n + 1} ${String(code ?? name).replace(/\W/g, "")}`);
-        try {
-          return await post(n + 1);
-        } finally {
-          done();
-        }
+        return await post(n + 1);
+      } finally {
+        done();
       }
     };
     const call = post();

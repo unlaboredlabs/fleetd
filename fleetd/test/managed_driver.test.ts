@@ -167,6 +167,8 @@ class Between {
   refuse = 0;
   refused = 0;
   cut = false;
+  /** Cut once the first line of the next answer is through. */
+  line = false;
   #model = "";
   #service?: ReturnType<typeof serviceEnd>;
   readonly #line = machineLink({ joined() {}, pairs: () => [] } as unknown as Asked, 3000);
@@ -188,6 +190,14 @@ class Between {
       }
       const model = createConnection(this.#model).on("error", () => {});
       channel.on("close", () => model.destroy());
+      if (this.line) {
+        this.line = false;
+        channel.pipe(model).once("data", (answer: Buffer) => {
+          channel.write(answer.subarray(0, answer.indexOf("\n") + 1));
+          setTimeout(() => (this.leave(), this.join()), 30);
+        });
+        return;
+      }
       channel.pipe(model).pipe(channel);
       if (this.cut) model.once("data", () => setTimeout(() => {
         this.cut = false;
@@ -1896,6 +1906,47 @@ for (const kind of ["claude", "codex"] as const) {
       // What it rests on was saved once.
       expect(service.saved.filter(s => s.toString().includes("built"))).toHaveLength(1);
     }
+  }, 15000);
+
+  test(`${kind}: a question is not asked again once the first line of its answer came`, async () => {
+    const between = new Between();
+    const service = new Service();
+    service.reply = () => new Response("busy", { status: 429 });
+    between.line = true;
+    const f = await question(kind, service, undefined, undefined, between);
+    await Bun.sleep(400);
+    f.save();
+    expect((await f.answer).status).toBe(502);
+    expect(between.line).toBe(false);
+    expect(models(service)).toBe(1);
+  }, 15000);
+
+  test(`${kind}: a stop ends the thrown away answer of a question that was asked again, and counts it`, async () => {
+    const between = new Between();
+    const service = new Service();
+    const begins = Promise.withResolvers<void>();
+    const start = new Uint8Array(await spent[kind]().arrayBuffer());
+    let ended = false;
+    service.reply = async request => {
+      if (models(service) === 1) {
+        between.leave();
+        between.join();
+        return new Promise<Response>(() => {});
+      }
+      request.signal.addEventListener("abort", () => ended = true);
+      await begins.promise;
+      return new Response(new ReadableStream({ start: c => c.enqueue(start) }));
+    };
+    service.refused.push("/work/a");
+    const f = await question(kind, service, "run", undefined, between);
+    await until(() => models(service) === 2);
+    f.save();
+    expect((await f.answer).status).toBe(409);
+    begins.resolve();
+    await Bun.sleep(150);
+    f.client.send("Interrupt");
+    await until(() => ended && counted(f.events).length > 0);
+    expect(counted(f.events)).toHaveLength(1);
   }, 15000);
 
   test(`${kind}: a question is not asked again once its answer began or its run was stopped`, async () => {
