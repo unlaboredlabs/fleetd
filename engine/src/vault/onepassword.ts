@@ -16,8 +16,8 @@ import { forgetSecret, type NodeSecret, setup, type Whose, whoseForTask } from "
 export { CAP_ONEPASSWORD, CAP_ONEPASSWORD_CARDS } from "fleetd/hub/onepassword/caps";
 
 /** The person's saved token, as the tools show it. */
-export async function token(tx: Tx, person: PersonId): Promise<OnePasswordToken | undefined> {
-  const [row] = await tx<{ data: OnePasswordToken }[]>`select data from onepassword_tokens where person_id = ${person}`;
+export async function token(tx: Tx, person: PersonId, lock = false): Promise<OnePasswordToken | undefined> {
+  const [row] = await tx<{ data: OnePasswordToken }[]>`select data from onepassword_tokens where person_id = ${person} ${lock ? tx`for update` : tx``}`;
   return row?.data;
 }
 
@@ -83,7 +83,7 @@ type ForgetData = { person: PersonId; machines: string[] };
  * the removal's transaction, so no launch names them again, and the job has the nodes drop the token.
  */
 export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
-  const held = await token(tx, personId);
+  const held = await token(tx, personId, true);
   if (!held) return;
   await removeToken(tx, personId);
   await addJob(tx, FORGET_JOB, { person: personId, machines: held.sealedOn.map((s) => s.machineId) } satisfies ForgetData);

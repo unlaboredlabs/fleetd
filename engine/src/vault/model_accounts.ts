@@ -37,8 +37,8 @@ export const isProvider = (p: unknown): p is KnownModelProvider => typeof p === 
  * row's alone, and ends with whatever is put in its place. */
 const shown = ({ renewal: _, ...sub }: ModelSubscription & { renewal?: unknown }): ModelSubscription => sub;
 
-export async function subscription(tx: Tx, provider: ModelProvider, person: PersonId): Promise<ModelSubscription | undefined> {
-  const [row] = await tx<{ data: ModelSubscription }[]>`select data from model_accounts where provider = ${provider} and account = ${person}`;
+export async function subscription(tx: Tx, provider: ModelProvider, person: PersonId, lock = false): Promise<ModelSubscription | undefined> {
+  const [row] = await tx<{ data: ModelSubscription }[]>`select data from model_accounts where provider = ${provider} and account = ${person} ${lock ? tx`for update` : tx``}`;
   return row && shown(row.data);
 }
 
@@ -163,11 +163,11 @@ type ForgetData = { provider: ModelProvider; person: PersonId; machines: string[
  * machines that held one drop it (fleetd's computers' copy is the row itself).
  */
 export async function forgetPerson(tx: Tx, person: PersonId): Promise<void> {
-  const held = await tx<{ provider: ModelProvider; account: string; data: ModelSubscription }[]>`delete from model_accounts where split_part(account, '.', 1) = ${person} returning provider, account, data`;
-  await tx`delete from model_choices where person_id = ${person}`;
-  await tx`delete from hosted_model_signins where split_part(person_id, '.', 1) = ${person}`;
   const waited = await tx<{ provider: ModelProvider; account: string; machine: string }[]>`delete from model_signin_on where person_id = ${person}
     returning provider, coalesce(account, person_id) as account, machine_id as machine`;
+  await tx`delete from hosted_model_signins where split_part(person_id, '.', 1) = ${person}`;
+  const held = await tx<{ provider: ModelProvider; account: string; data: ModelSubscription }[]>`delete from model_accounts where split_part(account, '.', 1) = ${person} returning provider, account, data`;
+  await tx`delete from model_choices where person_id = ${person}`;
   for (const { provider, account, data } of held) {
     const machines = data.sealedOn.map((x) => x.machineId).filter((m) => m !== RUNNER_ID);
     if (machines.length > 0) await addJob(tx, FORGET_JOB, { provider, person: account, machines } satisfies ForgetData);

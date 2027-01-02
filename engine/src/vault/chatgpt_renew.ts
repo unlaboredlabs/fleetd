@@ -102,7 +102,8 @@ async function bringBack(o: On, personId: PersonId, c: Copy, was: Kept | undefin
       const [print, ends] = [signinPrint(file, "openai"), expiresAt(text)];
       if (print !== c.fingerprint || ends === undefined) return false;
       if (was && (accountOf(text) !== was.account || ends <= was.expiresAtMs)) return false;
-      const [row, sub] = [await keptRow(tx, personId), await subscription(tx, "openai", personId)];
+      const row = await keptRow(tx, personId);
+      const sub = await subscription(tx, "openai", personId, true);
       if (!sub || (was ? row?.fingerprint !== was.row || row.held : row !== undefined)) return false;
       if (row?.owner?.startsWith("node:") && row.owner !== nodeOwner(c.machineId)) return false;
       if (!was && !recorded(sub.sealedOn, c.machineId, print, accountOf(text))) return false;
