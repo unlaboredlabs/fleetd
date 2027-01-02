@@ -1,10 +1,11 @@
 // A new disk's first lot (src/managed/hands/in.ts): folders that aren't there are built aside by a thread (./unpack.ts)
 // and come into their place whole. Whatever happens on the way, it ends as if each file had come by itself.
 import { beforeAll, describe, expect, spyOn, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
+import { getPriority } from "node:os";
 import { join, relative } from "node:path";
 import { Tree } from "../src/managed/hands/tree.ts";
-import { BASE, type Entry, type Lot, type Spent } from "../src/shared/managed/files.ts";
+import { BASE, type Entry, LATE, type Lot, type Spent } from "../src/shared/managed/files.ts";
 import { keeperward } from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
 import { link } from "./fake-managed.ts";
@@ -60,12 +61,13 @@ function joined(at: At) {
       await waitFor(() => said.some((m) => m.t === t), 4_000, `${t} after ${said.map((m) => m.t)}`);
       return said.find((m) => m.t === t)!;
     },
-    send(piece: number, pieces = PIECES, initial = true) {
+    say: (message: Record<string, unknown>) => void mine.send(encode(message as Parameters<typeof encode>[0])),
+    send(piece: number, pieces = PIECES, initial = true, more: Partial<Lot> = {}) {
       const last = piece === pieces.length - 1;
       const some = pieces[piece]!;
       const data = Buffer.from(some.map(([, text]) => text).join(""));
       const entries = some.map(([entry, text]) => ({ ...entry, path: at.file(entry.path!), size: Buffer.byteLength(text) }) as Entry);
-      mine.send(encode({ t: "lot", no: after + 1, after, seen: 0, piece, last, ...(initial && { initial }), entries }, data));
+      mine.send(encode({ t: "lot", no: after + 1, after, seen: 0, piece, last, ...(initial && { initial }), entries, ...more }, data));
     },
     async gate(n = 1) {
       mine.send(encode({ t: "gate", n }));
@@ -363,5 +365,246 @@ describe.skipIf(!cgroup)("a checkout's first lot", () => {
     expect(refused({ at, keeper })).toEqual(["src/changed", "src/new/file"]);
     expect(refused(one)).toEqual(["src/changed", "src/new/file"]);
     expect(keeper.own()).toEqual(one.keeper.own());
+  });
+});
+
+describe.skipIf(!cgroup)("a late lot", () => {
+  let plain: ReturnType<typeof tree>;
+  beforeAll(async () => {
+    after = BASE;
+    const at = await setup({ unpack: undefined });
+    await restore(at);
+    plain = tree(at.work);
+    await tidy();
+  });
+
+  /** Sends it as a keeper does, with so many pieces on the way, for as long as the link is there. */
+  const late = (keeper: ReturnType<typeof joined>, most = LATE) => {
+    let over = false;
+    done.push(() => (over = true));
+    void (async () => {
+      for (const i of PIECES.keys()) {
+        while (!over && !keeper.closed && keeper.of("piece").length <= i - most) await Bun.sleep(1);
+        if (over || keeper.closed) return;
+        keeper.send(i, PIECES, false, { late: true });
+      }
+    })();
+  };
+  /** A place whose thread waits with its first piece until it is let go. With `then`, that runs in it first. */
+  async function held(then = "") {
+    after = BASE;
+    const at = await setup();
+    await at.place.close();
+    const [program, go, prio] = ["held.ts", "go", "priority"].map((name) => join(at.dir, name)) as [string, string, string];
+    writeFileSync(program, `import { parentPort } from "node:worker_threads";
+import { existsSync, writeFileSync } from "node:fs";
+import { getPriority } from "node:os";
+const nap = new Int32Array(new SharedArrayBuffer(4));
+const on = parentPort!.on.bind(parentPort!);
+let n = 0;
+parentPort!.on = (name, take) => on(name, (message) => {
+  if (!n++) {
+    writeFileSync(${JSON.stringify(prio)}, String(getPriority()));
+    while (!existsSync(${JSON.stringify(go)})) Atomics.wait(nap, 0, 0, 5);
+    ${then}
+  }
+  take(message);
+});
+await import(${JSON.stringify(UNPACK)});
+`);
+    await at.open({ unpack: program });
+    done.push(() => writeFileSync(go, ""));
+    return Object.assign(at, { program, go: () => writeFileSync(go, ""), priority: () => readFileSync(prio, "utf8") });
+  }
+  const building = (at: Awaited<ReturnType<typeof held>>) => waitFor(() => existsSync(join(at.dir, "priority")), 5_000, "the thread to begin");
+  const whole = async (at: At, keeper: ReturnType<typeof joined>) => {
+    await keeper.heard("got");
+    expect(tree(at.work)).toEqual(plain);
+    await keeper.gate(9);
+    expect(keeper.own()).toEqual({});
+    await waitFor(() => !aside(at).length, 5_000, "nothing left aside");
+  };
+
+  test("is built while the place does everything else, and after it", async () => {
+    const own = getPriority();
+    const at = await held();
+    const keeper = joined(at);
+    expect(await keeper.heard("ready")).toMatchObject({ late: true });
+    late(keeper);
+    await building(at);
+    expect([at.priority(), getPriority()]).toEqual(["19", own]);
+    await keeper.gate();
+    keeper.say({ t: "begin", op: "1", disk: "d1", argv: ["/bin/sh", "-c", "echo made > made"], cwd: at.work, env: { PATH: process.env.PATH! }, secrets: [], merge: false, input: false, edits: { after: 0, to: after } });
+    expect(await keeper.heard("end")).toMatchObject({ op: "1", result: { how: "exit", code: 0 } });
+    // What isn't there yet is never said to be gone.
+    expect(keeper.own()).toEqual({ made: "file" });
+    expect(keeper.of("got")).toEqual([]);
+    expect(names(at.work)).toEqual(["made"]);
+    at.go();
+    expect((await keeper.heard("got")).spent).toMatchObject({ entries: 14, places: 1 });
+    expect(tree(at.work).filter(([path]) => path !== "made")).toEqual(plain);
+    await keeper.gate(2);
+    expect(keeper.own()).toEqual({ made: "file" });
+  });
+
+  test("that is cut off while it is built leaves nothing, and comes again", async () => {
+    const at = await held();
+    const first = joined(at);
+    await first.heard("ready");
+    late(first);
+    await building(at);
+    first.close();
+    at.go();
+    await waitFor(() => !aside(at).length, 5_000, "nothing left aside");
+    expect(names(at.work)).toEqual([]);
+    const keeper = joined(at);
+    expect(await keeper.heard("ready")).toMatchObject({ us: after, late: true });
+    late(keeper);
+    await whole(at, keeper);
+  });
+
+  for (const pieces of [1, PIECES.length]) {
+    test(`gives way to the same lot on a new link after ${pieces} pieces`, async () => {
+      const at = await held();
+      const first = joined(at);
+      await first.heard("ready");
+      for (let i = 0; i < pieces; i++) first.send(i, PIECES, false, { late: true });
+      await building(at);
+      const keeper = joined(at);
+      at.go();
+      expect(await keeper.heard("ready")).toMatchObject({ us: after });
+      late(keeper);
+      await whole(at, keeper);
+      expect(first.of("got")).toEqual([]);
+    });
+  }
+
+  test("is there before the next lot is, which builds on it", async () => {
+    const at = await held();
+    const keeper = joined(at);
+    await keeper.heard("ready");
+    late(keeper, PIECES.length);
+    keeper.send(0, [[file("pkg/implied/deep/file", "newer")]], false, { no: after + 2, after: after + 1 });
+    await building(at);
+    at.go();
+    await waitFor(() => keeper.of("got").some((m) => m.no === after + 2), 5_000, "both");
+    expect(at.read("pkg/implied/deep/file")).toBe("newer");
+    expect(at.read("pkg/a/one")).toBe("one");
+    expect(keeper.of("got").map((m) => m.no)).toEqual([after + 1, after + 2]);
+  });
+
+  test("doesn't take the place of what was made there in the meantime", async () => {
+    const ends = [];
+    for (const by of ["one by one", "whole"]) {
+      const at = by === "whole" ? await held() : await setup({ unpack: undefined });
+      const keeper = joined(at);
+      await keeper.heard("ready");
+      const mine = () => {
+        mkdirSync(at.file("pkg/a"), { recursive: true });
+        at.write("pkg/a/one", "theirs");
+        utimesSync(at.file("pkg/a/one"), 1, 1);
+      };
+      if (by === "one by one") mine();
+      late(keeper);
+      if (by === "whole") {
+        await building(at as Awaited<ReturnType<typeof held>>);
+        mine();
+        (at as Awaited<ReturnType<typeof held>>).go();
+      }
+      const got = await keeper.heard("got");
+      await keeper.gate();
+      ends.push({ tree: tree(at.work), refused: (got.refused as string[]).map((path) => relative(at.work, path)), own: keeper.own() });
+    }
+    expect(ends[1]).toEqual(ends[0]!);
+    expect(ends[1]!.refused).toContain("pkg/a/one");
+    expect(ends[1]!.own).not.toContainValue("gone");
+  });
+
+  test("that the disk has no room for leaves the disk in use, and can come again", async () => {
+    const at = await held(`throw Object.assign(new Error("no space"), { code: "ENOSPC" });`);
+    await at.place.close();
+    writeFileSync(at.program, `import { isMainThread } from "node:worker_threads";\nimport { ContentHash } from ${JSON.stringify(join(import.meta.dir, "../src/managed/hands/out.ts"))};\nimport ${JSON.stringify(UNPACK)};\nif (!isMainThread) ContentHash.prototype.push = () => { throw Object.assign(new Error("no space"), { code: "ENOSPC" }); };\n`);
+    await at.open({ unpack: at.program });
+    const first = joined(at);
+    await first.heard("ready");
+    late(first);
+    expect(await first.heard("refused")).toEqual({ t: "refused", why: "room" });
+    expect([names(at.work), aside(at)]).toEqual([[], []]);
+    await first.gate();
+    const keeper = joined(at);
+    // It won't be built beside everything else again.
+    expect((await keeper.heard("ready")).late).toBeUndefined();
+    late(keeper);
+    await whole(at, keeper);
+  });
+
+  test("says when it is through with each piece, also of one that it can't build whole", async () => {
+    for (const unpack of [UNPACK, undefined]) {
+      const at = await setup({ unpack });
+      const keeper = joined(at);
+      expect((await keeper.heard("ready")).late).toBe(unpack ? true : undefined);
+      for (const i of PIECES.keys()) {
+        keeper.send(i, PIECES, false, { late: true });
+        await waitFor(() => keeper.of("piece").length > i, 5_000, `piece ${i}`);
+      }
+      expect(keeper.of("piece")).toEqual([...PIECES.keys()].map((piece) => ({ t: "piece", no: after + 1, piece })));
+      await whole(at, keeper);
+    }
+  });
+
+  test("comes again after the thread that builds it ended", async () => {
+    const at = await held("process.exit(1);");
+    const first = joined(at);
+    await first.heard("ready");
+    late(first);
+    at.go();
+    expect(await first.heard("refused")).toMatchObject({ why: "files", detail: "EWORKER" });
+    await waitFor(() => first.closed, 5_000, "the link's end");
+    expect(names(at.work)).toEqual([]);
+    const keeper = joined(at);
+    await keeper.heard("ready");
+    late(keeper);
+    await whole(at, keeper);
+  });
+
+  for (const moved of [false, true]) {
+    test(`comes again after the process was killed ${moved ? "with a folder moved and not written down" : "while it was built"}`, async () => {
+      const at = await held();
+      await at.place.close();
+      at.options.unpack = moved ? UNPACK : at.program;
+      const helper = await at.helper(moved ? { step: "whole" } : undefined);
+      const first = joined(at);
+      await first.heard("ready");
+      late(first);
+      if (!moved) {
+        await building(at);
+        helper.kill("SIGKILL");
+      }
+      await helper.exited;
+      expect(first.of("got")).toEqual([]);
+      at.apart = undefined;
+      at.go();
+      await at.open();
+      const keeper = joined(at);
+      expect(await keeper.heard("ready")).toMatchObject({ us: after });
+      late(keeper);
+      await keeper.heard("got");
+      expect(tree(at.work)).toEqual(plain);
+      await keeper.gate();
+      expect(keeper.own()).not.toContainValue("gone");
+    });
+  }
+
+  test("ends with the place while it is built", async () => {
+    const at = await held();
+    const keeper = joined(at);
+    await keeper.heard("ready");
+    late(keeper);
+    await building(at);
+    const closing = at.place.close();
+    at.go();
+    await closing;
+    expect(names(at.work)).toEqual([]);
+    expect(keeper.of("got")).toEqual([]);
   });
 });

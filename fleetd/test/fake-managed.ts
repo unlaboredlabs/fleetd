@@ -772,6 +772,8 @@ export class FakeKeeper {
         return this.#wait(`gate ${m.n}`, m);
       case "home":
         return this.#wait("home", m);
+      case "piece":
+        return;
     }
     const o = record.ops.get(m.op);
     if (!o) return;

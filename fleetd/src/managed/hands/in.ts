@@ -5,7 +5,8 @@
 //
 // On a new disk most of the files are in folders that aren't there at all. Those are built whole beside the pieces, by a
 // thread (./unpack.ts), and come into their place with one rename each. Where something is there by then, what is in
-// such a folder goes the way of any other entry.
+// such a folder goes the way of any other entry. The folders of a lot that is `late` are built while the place does
+// everything else: its sender waits for each piece, so that no command does.
 import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, symlinkSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
@@ -41,7 +42,7 @@ export class Incoming {
   readonly #aside: number;
   readonly #asideId: FdCheck;
   #closed = false;
-  #lot: { no: number; next: number; initial: boolean; whole: boolean; ready: Ready[]; folders: Folder[] } | undefined;
+  #lot: { no: number; next: number; initial: boolean; late: boolean; whole: boolean; ready: Ready[]; folders: Folder[] } | undefined;
   /** Of each folder that the lot has something in: which of `folders` it is in, if any. */
   readonly #in = new Map<string, number | undefined>();
   #unpacking: Unpacking | undefined;
@@ -49,6 +50,13 @@ export class Incoming {
 
   get initial(): boolean {
     return !!this.#lot?.initial;
+  }
+  get late(): boolean {
+    return !!this.#lot?.late;
+  }
+  /** Whether it can build the folders of a late lot beside everything else. */
+  get unpacks(): boolean {
+    return this.#unpacks;
   }
 
   constructor(
@@ -116,11 +124,11 @@ export class Incoming {
     closeLongFd(this.#asideId, skip);
   }
 
-  /** One more piece. True when it was the last, and all the others are here. */
+  /** One more piece. True when it was the last, and all the others are here: then the lot can be `built`. */
   async add(lot: Lot, data: Uint8Array): Promise<boolean> {
     if (lot.piece === 0) {
       await this.drop();
-      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, whole: this.#unpacks && !!lot.initial, ready: [], folders: [] };
+      this.#lot = { no: lot.no, next: 0, initial: !!lot.initial, late: !!lot.late, whole: this.#unpacks && !!(lot.initial || lot.late), ready: [], folders: [] };
     }
     const have = this.#lot;
     if (have?.no !== lot.no || have.next !== lot.piece) return false;
@@ -151,16 +159,33 @@ export class Incoming {
         });
         if (i < lot.entries.length) await new Promise(setImmediate);
       }
-      if (apart.length) await this.#apart(apart, data);
-      if (lot.last && this.#unpacking) {
-        const built = await this.#unpacked(this.#unpacking.finish());
-        have.folders.forEach((folder, i) => (folder.built = built[i]));
-      }
+      if (apart.length) await this.#apart(apart, data, have.late);
     } catch (e) {
       if (!isBadFd(e)) await this.drop();
       throw e;
     }
     return lot.last;
+  }
+
+  /** When it is through with the pieces it was given. */
+  async idle(): Promise<void> {
+    await this.#unpacking?.idle();
+  }
+  /** When all folders are built, or can't be. Nothing if there are none to build. */
+  through(): Promise<unknown> | undefined {
+    return this.#unpacking?.finish().catch(() => {});
+  }
+
+  /** Waits for the folders of the lot whose last piece is here. After it the lot can be applied. */
+  async built(): Promise<void> {
+    if (!this.#unpacking) return;
+    try {
+      const built = await this.#unpacked(this.#unpacking.finish());
+      this.#lot!.folders.forEach((folder, i) => (folder.built = built[i]));
+    } catch (e) {
+      if (!isBadFd(e)) await this.drop();
+      throw e;
+    }
   }
 
   /** Which of the lot's folders that aren't here `dir` is, or is in. */
@@ -187,10 +212,10 @@ export class Incoming {
     }
   }
 
-  async #apart(entries: Apart[], data: Uint8Array): Promise<void> {
+  async #apart(entries: Apart[], data: Uint8Array, late: boolean): Promise<void> {
     if (!this.#unpacking) {
       const fd = openSync(self(this.#aside), constants.O_RDONLY | constants.O_DIRECTORY | O_CLOEXEC);
-      this.#unpacking = new Unpacking(this.program!, fd, this.owner);
+      this.#unpacking = new Unpacking(this.program!, fd, this.owner, late);
     }
     await this.#unpacked(this.#unpacking.add(entries, data));
   }
@@ -405,9 +430,9 @@ export class Incoming {
     const stands = lot.after === 0 ? undefined : this.#stands(item.entry, item.from, lot.seen);
     // What is the same already stays our change all the same: it reaches the keeper after theirs, and counts there.
     if (!stands) return yield* this.#move(item, lot.seen, last);
-    // A folder of a first lot that was cut off before this one got its rights.
+    // A folder of a lot of whole ones that was cut off before this one got its rights.
     const { entry } = item;
-    if (stands === "same" && this.initial && entry.kind === "dir" && (entry.mode! & 0o700) !== 0o700 && this.files.get(entry.path)?.mode === 0o700) last.push(entry);
+    if (stands === "same" && (this.initial || this.late) && entry.kind === "dir" && (entry.mode! & 0o700) !== 0o700 && this.files.get(entry.path)?.mode === 0o700) last.push(entry);
     return stands !== "other";
   }
 

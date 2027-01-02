@@ -78,8 +78,17 @@ export type Lot = {
   last: boolean;
   /** True only for a fresh disk's first replay, before any agent has run on it. */
   initial?: boolean;
+  /** To a place that said so in `ready`: files the program there doesn't wait for, as installed packages. Whole folders of
+   * them are built beside everything else and after it, and the lot counts once they are in. Each piece has its `piece` in
+   * answer: a sender with more than LATE of them on the way keeps the place from the rest of its work. */
+  late?: boolean;
   entries: Entry[];
 };
+
+export const LATE = 2;
+
+/** From a place: it is through with this piece of a `late` lot, though the lot doesn't count yet. */
+export type Piece = { t: "piece"; no: number; piece: number };
 
 /** The answer to a lot: it is kept (our side: in the record; a place: on its disk, applied). It goes in pieces as a lot
  * does (`answer`), and counts once the last is in. A place gives it again after `ready`, for lots past hello's `us`. */
@@ -93,7 +102,7 @@ export type Got = {
   /** Paths of the lot that meet a change a place made in a lot of its own past `seen`, or since: they stay as they are
    * there. Our side refuses none. */
   refused: string[];
-  /** With the last piece of the answer to a new disk's first lot: where its time went, for our log. */
+  /** With the last piece of the answer to a new disk's first lot, or to a `late` one: where its time went, for our log. */
   spent?: Spent;
 };
 
@@ -182,8 +191,10 @@ export function lot(m: Record<string, unknown>, data: Uint8Array): Lot {
   const entries = list(m.entries, "entries", entry);
   if (entries.reduce((sum, e) => sum + e.size, 0) !== data.length) throw new BadMessage("a lot whose sizes aren't its data's");
   const no = whole(m.no, "no", 1);
-  return { t: "lot", no, after: whole(m.after, "after", 0, no - 1), seen: whole(m.seen, "seen"), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), ...maybe(m, "initial", yes), entries };
+  return { t: "lot", no, after: whole(m.after, "after", 0, no - 1), seen: whole(m.seen, "seen"), piece: whole(m.piece, "piece"), last: yes(m.last, "last"), ...maybe(m, "initial", yes), ...maybe(m, "late", yes), entries };
 }
+
+export const piece = (m: Record<string, unknown>): Piece => ({ t: "piece", no: whole(m.no, "no", 1), piece: whole(m.piece, "piece") });
 
 export function got(m: Record<string, unknown>): Got {
   const no = whole(m.no, "no", 1);
