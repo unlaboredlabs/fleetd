@@ -4,7 +4,7 @@
 // followed page while they have control; the agent's commands are refused meanwhile.
 import type { BrowserAction, BrowserControl, BrowserFrame, BrowserInput, ScreenDownload } from "../../shared/contracts.ts";
 import { LIVE_VIDEO_FPS } from "../../shared/screens_wire.ts";
-import type { Cdp, Event } from "./cdp.ts";
+import { type Cdp, type Event, PageClosed } from "./cdp.ts";
 import { jpegSize, Pacer } from "./fit.ts";
 import { refusal as guardRefusal, type DriverPage, type GuardSession } from "./guard.ts";
 import { hostOf } from "./logins.ts";
@@ -852,7 +852,12 @@ export class Session implements GuardSession {
       this.cdp.post(page, command[0], command[1]);
       return;
     }
-    await this.cdp.call(page, command[0], command[1]);
+    try {
+      await this.cdp.call(page, command[0], command[1]);
+    } catch (e) {
+      // A click or key press can close its own popup before Chrome answers the input command.
+      if (!(e instanceof PageClosed)) throw e;
+    }
   }
 
   end(): void {

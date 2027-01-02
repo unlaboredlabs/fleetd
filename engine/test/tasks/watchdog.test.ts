@@ -217,21 +217,45 @@ test("a lead waiting on an open approval card is left alone, while an orphaned w
 
   // Now the card is gone while the lead waits on an orphaned Bash prompt: re-drives chat.prompt once at ORPHAN_PROMPT_RETRY_MS.
   await db.admin`delete from requests where team_id = ${t.id}`;
+  // Hold the prompt turn lease until chat.follow has processed perm-orphan's event and any triggered chat.prompt
+  // attempt has deferred, then drop the queued chat.prompt and lease so only the watchdog can re-queue it.
+  await db.admin`insert into leases (team_id, name, holder, expires_at) values (${t.id}, 'prompt:devbox/lead-1', 'setup', now() + interval '5 minutes')`;
   m.say(++seq, { type: "session_updated", ...lead, status: "waiting", pendingPermission: { requestId: "perm-orphan", toolName: "Bash", summary: "ls", input: { command: "ls" } } });
   await until(async () => (await db.admin`select 1 from threads where team_id = ${t.id} and thread_id = 'lead-1' and tracked #>> '{pending,requestId}' = 'perm-orphan'`).length === 1, "orphaned wait");
+  await until(async () => {
+    await Promise.all([one.jobs(), two.jobs()]);
+    const [row] = await db.admin<{ ok: boolean }[]>`
+      select exists (
+        select 1 from chat_follow f
+        where f.team_id = ${t.id}
+          and not f.due
+          and f.cursor >= coalesce((select max(seq) from events where team_id = ${t.id} and type = 'thread.waiting'), 0)
+      ) as ok`;
+    return row?.ok === true;
+  }, "chat.follow past perm-orphan");
+  await jobsUntil(db, [one, two], [PROMPT_JOB]);
+  await until(
+    async () => (await db.admin`select 1 from jobs where team_id = ${t.id} and kind = ${PROMPT_JOB} and (leased_until is not null or due_at <= now())`).length === 0,
+    "initial chat.prompt deferred",
+  );
   await db.admin`delete from jobs where team_id = ${t.id} and kind = ${PROMPT_JOB}`;
-  // Record a fresh frame at the current clock so idle starts from 0.
+  await db.admin`delete from leases where team_id = ${t.id} and name = 'prompt:devbox/lead-1'`;
+  // Advance the clock by 1 ms before sending the waiting frame so lastFrameMs !== clock.at until this frame arrives
+  // (m.say above already stamped lastFrameMs = clock.at, so waiting without a bump would let m.tell arrive after the
+  // ORPHAN_PROMPT_RETRY_MS jump and reset idleMs to 0).
+  clock.at += 1;
   m.tell("lead-1", { type: "status", status: "waiting" } as never);
   await until(() => (executors(one.service).views.progress(t.id, { machineId: "devbox", threadId: "lead-1" })?.lastFrameMs ?? 0) === clock.at, "waiting frame");
 
+  expect(m.calls.filter((c) => c.op === "answer")).toEqual([]);
   clock.at += ORPHAN_PROMPT_RETRY_MS;
   await db.admin`update jobs set due_at = now(), leased_until = null where kind = ${WATCHDOG}`;
-  await jobsUntil(db, [one, two], [WATCHDOG], () => Promise.all([interruptsSettled(one.service), interruptsSettled(two.service)]));
-  // chat.prompt was queued once (and running it answers the session); no stall yet.
-  expect(await db.admin`select 1 from jobs where team_id = ${t.id} and kind = ${PROMPT_JOB}`).toHaveLength(1);
+  // The two instances run jobs concurrently, so chat.prompt may be claimed as soon as WATCHDOG queues it.
+  await jobsUntil(db, [one, two], [WATCHDOG, PROMPT_JOB], () => Promise.all([interruptsSettled(one.service), interruptsSettled(two.service)]));
+  // Watchdog re-queued chat.prompt once (recorded by its retry lease) and running it answered the session; no stall yet.
+  expect(await db.admin`select 1 from leases where team_id = ${t.id} and name = 'watchdog.prompt_retry:devbox/lead-1'`).toHaveLength(1);
   expect(await t.stalls()).toEqual([]);
   expect(interrupts(m)).toEqual([]);
-  await one.jobs();
   expect(m.calls.filter((c) => c.op === "answer")).toEqual([{ op: "answer", sessionId: "lead-1", requestId: "perm-orphan", decision: { behavior: "allow" }, by: "hub_rule" }]);
   m.node.close();
 });

@@ -211,6 +211,28 @@ for (const code of ["EEXIST", "ENOENT"]) {
   });
 }
 
+test("two writers of the same file at the same moment both succeed, including through EEXIST on mkdir", async () => {
+  const dir = newDir();
+  const a = diskStore(dir, PEER_KEY);
+  const b = diskStore(dir, PEER_KEY);
+  await Promise.all([a.put(at("same/file"), "first", TYPE), b.put(at("same/file"), "second", TYPE)]);
+  expect(["first", "second"]).toContain(text(await a.get(at("same/file"))) ?? "");
+  expect(readdirSync(join(dir, "tmp"))).toEqual([]);
+
+  // Even when mkdir reports EEXIST because another writer created the folder at the same moment, both writes succeed.
+  const mkdir = spyOn(fs, "mkdir").mockImplementationOnce(async () => {
+    throw Object.assign(new Error("EEXIST"), { code: "EEXIST" });
+  });
+  try {
+    await Promise.all([a.put(at("same/file"), "third", TYPE), b.put(at("same/file"), "fourth", TYPE)]);
+    expect(mkdir.mock.calls.length).toBeGreaterThanOrEqual(3);
+  } finally {
+    mkdir.mockRestore();
+  }
+  expect(["third", "fourth"]).toContain(text(await a.get(at("same/file"))) ?? "");
+  expect(readdirSync(join(dir, "tmp"))).toEqual([]);
+});
+
 test("a save fails without retrying when a file stands in the way of its folder", async () => {
   const dir = newDir();
   const store = diskStore(dir, PEER_KEY);

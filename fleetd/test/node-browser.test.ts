@@ -189,6 +189,60 @@ test("takeover follows a timed popup from the viewed page but leaves unrelated t
   expect(session.page()?.[0]).toBe("P2");
 });
 
+test("detaching a closed page rejects only that page's in-flight calls, and a click that closes its own popup counts as done", async () => {
+  // Cdp: only calls on the detached session reject; calls on other sessions and browser-level calls stay alive.
+  let deliver: (text: string) => void = () => {};
+  const sent: { id: number; method: string; sessionId?: string }[] = [];
+  const transport: Transport = {
+    send(text) {
+      sent.push(JSON.parse(text) as { id: number; method: string; sessionId?: string });
+      return true;
+    },
+    onMessage: (fn) => (deliver = fn),
+    onClose: () => {},
+    close: () => {},
+  };
+  const cdp = new Cdp(transport);
+  const closed = cdp.call("S1", "Input.dispatchMouseEvent", { type: "mouseReleased" });
+  const other = cdp.call("S2", "Runtime.evaluate", { expression: "1" });
+  const root = cdp.call(undefined, "Target.getTargets");
+  deliver(JSON.stringify({ method: "Target.detachedFromTarget", params: { sessionId: "S1", targetId: "T1" } }));
+  await expect(by(closed, Date.now() + 500, "detached call")).rejects.toThrow("the page closed");
+  const otherState = await Promise.race([other.then(() => "resolved", () => "rejected"), Bun.sleep(20).then(() => "pending")]);
+  const rootState = await Promise.race([root.then(() => "resolved", () => "rejected"), Bun.sleep(20).then(() => "pending")]);
+  expect([otherState, rootState]).toEqual(["pending", "pending"]);
+  for (const m of sent) {
+    if (m.sessionId !== "S1") deliver(JSON.stringify({ id: m.id, result: { ok: m.method } }));
+  }
+  expect(await other).toEqual({ ok: "Runtime.evaluate" });
+  expect(await root).toEqual({ ok: "Target.getTargets" });
+
+  // Session.input: a click that closes its own popup before Chrome replies to Input.dispatchMouseEvent counts as done.
+  const browser = fakeBrowser([site]);
+  const origSend = browser.send.bind(browser);
+  browser.send = (text) => {
+    const m = JSON.parse(text) as { id: number; method: string; sessionId?: string };
+    if (m.method === "Input.dispatchMouseEvent" && m.sessionId === "driver-s") {
+      browser.got.push(m);
+      queueMicrotask(() => {
+        browser.emit("Target.detachedFromTarget", { sessionId: "driver-s", targetId: "popup" });
+        browser.emit("Target.targetDestroyed", { targetId: "popup" });
+      });
+      return true;
+    }
+    return origSend(text);
+  };
+  const session = new Session("screen", "thread", new Cdp(browser));
+  cleanups.push(() => session.end());
+  await session.start();
+  session.setControl("human");
+  browser.emit("Target.targetCreated", { targetInfo: { ...second, targetId: "popup", openerId: "P1" } });
+  await Bun.sleep(0);
+  expect(session.page()).toEqual(["popup", "driver-s"]);
+  await by(session.input({ kind: "mouse", action: "released", x: 10, y: 10, button: "left", clickCount: 1 }), Date.now() + 500, "click closing popup");
+  expect(session.page()?.[0]).toBe("P1");
+});
+
 const fullChrome = chrome ?? Bun.which("google-chrome");
 test.skipIf(!fullChrome || fullChrome.includes("headless-shell"))("takeover follows sign-in popups from the viewed tab and returns to each opener", async () => {
   const home = tempHome();

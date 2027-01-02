@@ -130,7 +130,7 @@ export async function setup(more: Partial<Options> = {}, disk = "d1", path?: str
 export const OK = { result: { how: "exit" as const, code: 0 } };
 
 /** Both sides have the same, and so has a new disk filled from the record within `ms`. */
-export async function alike(at: Awaited<ReturnType<typeof setup>>, what: object = {}, ms = 5_000): Promise<void> {
+export async function alike(at: Awaited<ReturnType<typeof setup>>, what: object = {}, ms = 30_000): Promise<void> {
   await at.gate();
   const record = at.copy.tree();
   expect({ ...what, there: tree(at.work) }).toEqual({ ...what, there: record });

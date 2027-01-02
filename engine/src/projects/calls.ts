@@ -890,9 +890,15 @@ export async function setupUndo(c: Ctx, caller: Caller, input: { projectRef: Pro
       throw new ToolError("not_found", `No setup line ${input.messageId} in this chat.`);
     }
     if (item.undone === true) return "done" as const;
+    if (!(await acquireLease(tx, lease, holder, UNDO_SECONDS))) return "running" as const;
+    // Re-read after taking the lease: another tap may have committed undone=true and deleted project_setup_changes
+    // under READ COMMITTED between the first read and acquireLease.
+    if ((await byId(tx, input.messageId))?.setupChanged?.undone === true) {
+      await releaseLease(tx, lease, holder);
+      return "done" as const;
+    }
     const [row] = await tx<{ before: string; picture: Uint8Array | null }[]>`select before, picture from project_setup_changes where message_id = ${message.messageId}`;
     if (!row) throw new ToolError("not_found", "fleetd no longer holds what was there before this change.", "Change it back in the bot's settings.");
-    if (!(await acquireLease(tx, lease, holder, UNDO_SECONDS))) return "running" as const;
     return { before: JSON.parse(row.before) as Before, ...(row.picture ? { picture: row.picture } : {}) };
   });
   if (found === "done") return { ok: true, next: "Already undone." };
