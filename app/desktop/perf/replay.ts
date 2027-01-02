@@ -259,17 +259,31 @@ run("A yes", { grant: true }, async (c) => {
   }
   await shoot(page, "settings");
   await page.mouse.move(400, 420);
-  const said = c.asked.length;
-  await page.getByRole("switch", { name: "Share masked replays" }).click();
+  const sharing = page.getByRole("switch", { name: "Share masked replays" });
+  // Count starts in the page, at the click. Playwright can still be aiming at the switch when a part
+  // goes out, or see a request after the click that the page started before it.
+  const starts = await sharing.evaluateHandle((toggle) => {
+    const requests = { clicked: false, count: 0 };
+    toggle.addEventListener("click", () => { requests.clicked = true; }, { capture: true, once: true });
+    const send = window.fetch.bind(window);
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : input, location.href);
+      if (requests.clicked && (url.pathname.startsWith("/s/") || url.pathname.startsWith("/array/"))) requests.count++;
+      return send(input, init);
+    };
+    return requests;
+  });
+  await sharing.click();
   await page.mouse.move(520, 300);
   await quiet(page);
-  check("Stop ends it at once", c.asked.length === said && cloud.answer === "no");
-  await page.getByRole("switch", { name: "Share masked replays" }).click();
+  const { clicked, count } = await starts.jsonValue();
+  check("Stop ends it at once", clicked && count === 0 && cloud.answer === "no");
+  await sharing.click();
   await page.waitForTimeout(1_000);
   await page.mouse.move(420, 300);
   const was = c.asked.length;
   for (let i = 0; i < 100 && c.asked.length === was; i++) await page.waitForTimeout(100);
-  check("switching it on again records again", c.asked.length > was);
+  check("switching it on again records again", c.asked.length > was && (await starts.jsonValue()).count > count);
   await page.getByRole("switch", { name: "Share usage and errors" }).click();
   await page.waitForTimeout(300);
   const off = c.asked.length;

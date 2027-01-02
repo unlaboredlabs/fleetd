@@ -3,7 +3,7 @@
 // person's own and kept by the workspace, so it holds on every device; the recorder is a chunk of its own, loaded only
 // after a yes (recorder.ts).
 import { useQuery } from "@tanstack/react-query";
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useState } from "react";
 import { Button, Text, toast } from "../../ui";
 import { useAnalytics } from "../analytics";
 import type { HubView } from "../data/hubs";
@@ -15,6 +15,12 @@ type Answer = { answer?: "no" | "yes" };
 
 /** A no holds on this device before the workspace has it, and in every tab: the hubs whose no is still on its way. */
 const stopped = (hub: string) => `fleetd.replays.stopped.${hub}`;
+// Settings and the recorder read the answer separately. Stop both recording and sending in the click
+// itself, before a flush can run while React is still waiting for the new answer.
+const endReplay = (hub: string) => {
+  window.dispatchEvent(new Event(stopped(hub)));
+  window.fleetd.app.replay?.(hub, null).catch(() => undefined);
+};
 const isStopped = (hub: string) => {
   try {
     return localStorage.getItem(stopped(hub)) !== null;
@@ -64,7 +70,7 @@ export function useReplays(hub: HubView) {
   }, [hub.id, layer]);
   const choose = async (answer: "no" | "yes") => {
     if (answer === "no") {
-      window.fleetd.app.replay?.(hub.id, null).catch(() => undefined);
+      endReplay(hub.id);
       setStopped(hub.id, true);
       set({ answer });
     }
@@ -101,22 +107,24 @@ export function Replays({ hub, screen, chat }: { hub: HubView; screen: ReplayScr
   // A chat that waits on someone, for a card or a question in words, isn't recorded, nor is one whose state isn't known yet.
   const clear = useData((st) => chat !== null && st.fresh && st.chatStates[chat]?.needsYou === false && (st.chatStates[chat].openItems ?? []).length === 0);
   const shown = screen === "chat" && !clear ? null : screen;
-  const running = useRef<Recording | null>(null);
 
   // Declared before the screen's own effect, so its end comes first and drops what isn't sent yet. Both at commit: a
   // change of the page is reported to the recorder only after it.
   useLayoutEffect(() => {
     if (!records) return;
-    return () => {
-      running.current?.stop(true);
-      running.current = null;
-      window.fleetd.app.replay?.(hub.id, null).catch(() => undefined);
-    };
+    return () => endReplay(hub.id);
   }, [hub.id, key, records]);
   useLayoutEffect(() => {
     if (!records || key === null || shown === null || Date.now() - refusedAt < BLOCKED_MS) return;
     const gone = new AbortController();
     const over = () => gone.signal.aborted;
+    let running: Recording | undefined;
+    const stop = (discard: boolean) => {
+      if (over()) return;
+      gone.abort();
+      running?.stop(discard);
+    };
+    window.addEventListener(stopped(hub.id), () => stop(true), { signal: gone.signal });
     const send = async (part: { key: string; session: string; window: string; events: string[] }) => {
       const sent = (await window.fleetd.app.replay?.(hub.id, part).catch(() => false)) ?? false;
       if (!sent && !over()) refusedAt = Date.now();
@@ -126,13 +134,9 @@ export function Replays({ hub, screen, chat }: { hub: HubView; screen: ReplayScr
       // Whether replays are on at all is asked before the recorder is loaded.
       if (!(await send({ key, session: NO_ID, window: NO_ID, events: [] })) || over()) return;
       const { recordScreen } = await import("./recorder");
-      if (!over()) running.current = recordScreen(shown, key, send);
+      if (!over()) running = recordScreen(shown, key, send);
     })().catch(() => undefined);
-    return () => {
-      gone.abort();
-      running.current?.stop();
-      running.current = null;
-    };
+    return () => stop(false);
   }, [hub.id, key, records, shown, chat]);
 
   return asked && shown === "chat" ? <Question onAnswer={(answer) => void choose(answer)} /> : null;
