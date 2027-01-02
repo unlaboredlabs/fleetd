@@ -157,6 +157,7 @@ test("settle skips empty-bin peeks during apply, re-arms after bin writes, and s
   const h = await makeHarness();
   let peekCalls = 0;
   let forgetCalls = 0;
+  let healCalls = 0;
   const origPeek = h.tree.peek.bind(h.tree);
   h.tree.peek = (at) => {
     peekCalls++;
@@ -166,6 +167,11 @@ test("settle skips empty-bin peeks during apply, re-arms after bin writes, and s
   h.tree.forget = () => {
     forgetCalls++;
     origForget();
+  };
+  const origHeal = h.files.heal.bind(h.files);
+  h.files.heal = () => {
+    healCalls++;
+    origHeal();
   };
 
   // Apply 200 new files in 5 folders.
@@ -183,12 +189,14 @@ test("settle skips empty-bin peeks during apply, re-arms after bin writes, and s
   await h.incoming.add(lot, Buffer.concat(chunks));
   peekCalls = 0;
   forgetCalls = 0;
+  healCalls = 0;
   const refused = await h.incoming.apply(lot);
   expect(refused).toEqual([]);
   // `steps()` inspects `bin` once at entry (3 peeks), then `caughtUp()` does 0 peeks across all 200 files (vs 603 before).
   expect(peekCalls).toBe(3);
-  // Own file-move notices are consumed by `files.put()`, so forget runs only for folder switches/notices (~35 vs >450).
-  expect(forgetCalls).toBeLessThan(80);
+  // Own file-move notices are consumed by `files.put()`, so forget runs only for folder switches/notices (~35 vs >450),
+  // plus 2 calls per 8 ms `steps()` yield (`healSuspects` + re-opening the current folder) on a busy runner.
+  expect(forgetCalls - healCalls * 2).toBeLessThan(60);
 
   // Overwriting an existing file uses `bin` and must re-arm `settle()` to check `bin` once more.
   const updated = new Uint8Array(512).fill(66);

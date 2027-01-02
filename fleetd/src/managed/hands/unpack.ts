@@ -5,7 +5,7 @@
 //
 // The thread knows nothing of the index or the folders. It takes the pieces in their order, and says at the end what it
 // made. It ends only between two files, when it is told to: a thread ended from outside leaves files open.
-import { chmodSync, closeSync, constants, fchmodSync, fstatSync, futimesSync, lstatSync, mkdirSync, openSync, readlinkSync, symlinkSync, writeSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, constants, fchmodSync, fstatSync, ftruncateSync, futimesSync, lstatSync, mkdirSync, openSync, readlinkSync, symlinkSync } from "node:fs";
 import os from "node:os";
 import { isMainThread, type MessagePort, parentPort, Worker, workerData } from "node:worker_threads";
 import { type Entry, LATE } from "../../shared/managed/files.ts";
@@ -32,6 +32,26 @@ const [STOP, HURRY, THREAD] = [0, 1, 2];
 const ROWS = 1_000;
 /** A folder built aside is named so there, with its number. */
 export const folderName = (folder: number): string => `t${folder}`;
+
+const HOLE = Buffer.alloc(64 << 10);
+/** Writes the next bytes of a file opened to append to, which has `start` so far. Long runs of zeros stay holes: a file
+ * of mostly empty space takes as little of this disk as it did where it was made, which may be far less than its size. */
+export function fill(fd: number, content: Uint8Array, start: number): void {
+  const hole = (at: number) => at + HOLE.length <= content.length && HOLE.equals(content.subarray(at, at + HOLE.length));
+  for (let at = 0; at < content.length; ) {
+    if (hole(at)) {
+      do at += HOLE.length;
+      while (hole(at));
+      ftruncateSync(fd, start + at);
+      continue;
+    }
+    let end = at;
+    do end = Math.min(end + HOLE.length, content.length);
+    while (end < content.length && !hole(end));
+    appendFileSync(fd, content.subarray(at, end));
+    at = end;
+  }
+}
 
 /** The place's end. */
 export class Unpacking {
@@ -155,10 +175,10 @@ class Folder {
       return;
     }
     if (part && this.#open?.at !== at) throw new Error(`part ${part} of a file follows no part`);
-    const fd = part ? this.#open!.fd : traced("open", "aside", () => openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | O_CLOEXEC, 0o600));
+    const fd = part ? this.#open!.fd : traced("open", "aside", () => openSync(path, constants.O_WRONLY | constants.O_APPEND | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW | O_CLOEXEC, 0o600));
     if (parts > 1 && !part) this.#open = { at, fd, hash: new ContentHash() };
     try {
-      for (let n = 0; n < content.length; ) n += traced("write", "aside", () => writeSync(fd, content, n));
+      traced("write", "aside", () => fill(fd, content, part ? fstatSync(fd).size : 0));
       this.#open?.hash.push(content);
       if (part < parts - 1) return;
       traced("chmod", "aside", () => fchmodSync(fd, entry.mode!));

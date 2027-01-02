@@ -75,7 +75,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
   test("a full disk during the last scan reports the failure and leaves unsaved work for the next scan", async () => {
     const at = await setup();
     at.join();
-    const scan = spyOn(Files.prototype, "weigh").mockImplementation(() => {
+    const scan = spyOn(Files.prototype, "prioritize").mockImplementation(async () => {
       throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
     });
     try {
@@ -592,7 +592,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     }
 
     // SQLITE_FULL during gate also reports incomplete on checked gate and closes unchecked gate.
-    const weighSpy = spyOn(Files.prototype, "weigh").mockImplementation(() => {
+    const scanSpy = spyOn(Files.prototype, "prioritize").mockImplementation(async () => {
       throw Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
     });
     try {
@@ -619,7 +619,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
       await waitFor(() => closed3, 5_000, "sqlite_full unchecked gate closes");
       expect(msgs3.some((m) => m.t === "gated" && m.n === 4)).toBe(false);
     } finally {
-      weighSpy.mockRestore();
+      scanSpy.mockRestore();
     }
 
     // Once space is free, saving works again and delivers the previously unsaved edit.
@@ -635,16 +635,6 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     await waitFor(() => at.keeper.gated.has(g), 5_000, "saving after space returns");
     expect(at.keeper.gatedIncomplete.get(g)).toBe(false);
     expect(at.has("unsaved")).toBe("keep-me\n");
-  });
-
-  test("weigh holding back a large file still reports gated.incomplete: false", async () => {
-    const at = await setup({ returnBytes: 32 });
-    at.join();
-    at.begin("big", "head -c 128 /dev/zero > big.bin");
-    expect(await at.end("big")).toEqual({ result: { how: "exit", code: 0 }, left: "size" });
-    const g = at.keeper.gate(false, true);
-    await waitFor(() => at.keeper.gated.has(g), 5_000, "gate with intentional returnBytes hold");
-    expect(at.keeper.gatedIncomplete.get(g)).toBe(false);
   });
 
   test("a restore that runs out of space refuses with room, cleans up staged files, and poisons only initial restores", async () => {
@@ -668,7 +658,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     const origAppend = fs.appendFileSync;
     let failAdd = true;
     const appendSpy = spyOn(fs, "appendFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, data: string | Uint8Array, opts?: fs.WriteFileOptions) => {
-      if (failAdd && String(p).startsWith("/proc/self/fd/")) throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+      if (failAdd && typeof p === "number") throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
       return origAppend(p, data, opts);
     }) as typeof fs.appendFileSync);
     try {
@@ -875,7 +865,7 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
     await waitFor(() => got2.some((m) => m.t === "ready"), 5_000, "older cloud ready 2");
     const origAppend = fs.appendFileSync;
     const appendSpy = spyOn(fs, "appendFileSync").mockImplementation(((p: fs.PathOrFileDescriptor, data: string | Uint8Array, opts?: fs.WriteFileOptions) => {
-      if (String(p).startsWith("/proc/self/fd/")) throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
+      if (typeof p === "number") throw Object.assign(new Error("ENOSPC"), { code: "ENOSPC" });
       return origAppend(p, data, opts);
     }) as typeof fs.appendFileSync);
     try {

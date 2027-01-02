@@ -839,6 +839,60 @@ test("two taps of one Undo at once on the same instance undo it once", async () 
   expect((await repoList(agent, r)).repos.map((x) => x.name)).not.toContain("lib");
 });
 
+test("a second Undo tap that read the line before the first finished gets Already undone and never restores twice", async () => {
+  machineOf(a, "m1")?.folders.set("/home/dev/src/tools2", { exists: true, isGit: true, remote: "https://github.com/acme/tools2", defaultBranch: "main" });
+  machineOf(a, "m1")?.folders.set("/home/dev/src/lib2", { exists: true, isGit: true, remote: "https://github.com/acme/lib2", defaultBranch: "main" });
+  const r = { machineId: "m1", projectId: (await add(agent, { machineId: "m1", path: "/home/dev/src/tools2" })).projectId as string };
+  const lead = { projectRef: r, by: `lead:m1/${r.projectId}`, agent: { kind: "lead" as const } };
+  await leadCalls(seams).repo_add(one.service, a, lead, { op: "repo_add", path: "/home/dev/src/lib2" } as never);
+  const [line] = await db.admin<{ id: string }[]>`select data ->> 'messageId' as id from chat_activity where team_id = ${a} and project_id = ${r.projectId} and data #>> '{setupChanged,kind}' = 'repo_added'`;
+  const messageId = line?.id as string;
+  const desk = { keyId: "K-desk", name: "desk", kind: "human", prefix: "fld_desk", grants: [{ role: "admin", machines: "*" }], createdAt: new Date(0).toISOString() } as never;
+  const c = { service: one.service, team: a, seams, clock };
+  const readFirst = Promise.withResolvers<void>();
+  const firstFinished = Promise.withResolvers<void>();
+  let paused = false;
+  // Pause the second tap right after its initial read of the chat line so the first tap commits undone=true,
+  // deletes project_setup_changes, and releases its lease before the second tap continues its transaction.
+  const delayedDb = Object.assign(Object.create(Object.getPrototypeOf(one.service.db)), one.service.db, {
+    transaction: <T>(team: string, work: (tx: never) => Promise<T>) =>
+      one.service.db.transaction(team, (tx) => {
+        const wrapped = new Proxy(tx as unknown as (...args: unknown[]) => unknown, {
+          apply(target, thisArg, args) {
+            const result = Reflect.apply(target, thisArg, args);
+            const sql = Array.isArray(args[0]) ? args[0].join("") : "";
+            if (!paused && sql.includes("chat_activity")) {
+              paused = true;
+              return Promise.resolve(result).then(async (value) => {
+                readFirst.resolve();
+                await firstFinished.promise;
+                return value;
+              });
+            }
+            return result;
+          },
+        });
+        return work(wrapped as never);
+      }),
+  });
+  const secondTap = setupUndo({ ...c, service: { ...one.service, db: delayedDb } }, desk, { projectRef: r, messageId });
+  await readFirst.promise;
+  const sentBefore = sent.length;
+  let firstTap: { ok: true; next?: string };
+  try {
+    firstTap = await setupUndo(c, desk, { projectRef: r, messageId });
+  } finally {
+    firstFinished.resolve();
+  }
+  expect(firstTap.ok).toBe(true);
+  expect(firstTap.next).not.toBe("Already undone.");
+  expect(await secondTap).toEqual({ ok: true, next: "Already undone." });
+  // Nothing was restored a second time, and no undo lease was left behind.
+  expect(sent.slice(sentBefore).filter((s) => s.includes("project_remove"))).toHaveLength(1);
+  expect(await db.admin`select 1 from leases where team_id = ${a} and name = ${`undo:${messageId}`}`).toEqual([]);
+  expect((await repoList(agent, r)).repos.map((x) => x.name)).not.toContain("lib2");
+});
+
 test("a no-repo bot's lead creates a repo on GitHub with the team's connection, and it is cloned in as the bot's repo", async () => {
   machineOf(a, "m1")?.folders.set("/home/dev/projects/mail", { exists: true, isGit: false });
   const r = { machineId: "m1", projectId: (await add(agent, { machineId: "m1", path: "/home/dev/projects/mail" })).projectId as string };

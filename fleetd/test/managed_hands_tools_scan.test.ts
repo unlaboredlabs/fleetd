@@ -80,8 +80,8 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
     expect(a.has("out/db")?.length).toBe(2 << 20);
   }, 15_000);
 
-  test("permission changes on tracked files need no content budget", async () => {
-    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: 3 << 20 });
+  test("permission changes on tracked files send no content", async () => {
+    const a = await setup({ workMost: CHECKOUTS_MOST });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     const sent: unknown[] = [];
     a.join((head, to) => {
@@ -101,7 +101,7 @@ describe.skipIf(!useCgroup())("ignored tool folders on a computer", () => {
   });
 
   test("steady small writes to ignored folders wait for the keeper to request a batch", async () => {
-    const a = await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
+    const a = await setup({ workMost: CHECKOUTS_MOST });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     a.join();
     a.begin("watch", `git init -q

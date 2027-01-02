@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, truncateSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Options } from "../src/managed/hands/place.ts";
+import { PARTS } from "../src/shared/managed/parts.ts";
 import { encode, PROTOCOL } from "../src/shared/managed/wire.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { Copy } from "./hands-copy.ts";
@@ -81,14 +83,14 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
   describe("a bot's home", () => {
     const HOME = "/home/fleetd";
     /** A place with one, in which the bot's own folder lies as it does on a computer. `before`: what a new disk comes with. */
-    async function homely(before = "true", most: { bytes: number; things: number } | null = { bytes: 100_000, things: 20 }) {
+    async function homely(before = "true", most: { bytes: number; things: number } | null = { bytes: 100_000, things: 20 }, more: Partial<Options> = {}, bot = "src/bot") {
       const at = await setup();
       await at.place.close();
       const home = join(at.dir, "home");
-      const work = join(home, "src/bot");
+      const work = join(home, bot);
       mkdirSync(work, { recursive: true });
       expect(Bun.spawnSync(["/bin/sh", "-c", before], { cwd: home }).exitCode).toBe(0);
-      const options = { state: join(at.dir, "other"), files: [{ path: `${HOME}/src/bot`, dir: work }, { path: HOME, dir: home }], ...(most ? { part: most } : {}), stays: "stays" };
+      const options = { state: join(at.dir, "other"), files: [{ path: `${HOME}/${bot}`, dir: work }, { path: HOME, dir: home }], ...(most ? { part: most } : {}), stays: "stays", ...more };
       await at.open(options);
       const copy = new Copy(HOME);
       const join_ = (also: string[] = [HOME]) => {
@@ -115,6 +117,94 @@ describe.skipIf(!useCgroup())("a place where commands run", () => {
       expect(await at.run("1.1", `${many("src/other")}; ${many("data")}; echo key > .key`)).toEqual({ stays: [`${HOME}/data`], said: `fleetd: ${HOME} stays: ${HOME}/data\n` });
       const has = at.has();
       expect([has.filter((path) => path.startsWith("src/other/")).length, has.includes(".key"), has.some((path) => path.startsWith("data/"))]).toEqual([10_001, true, false]);
+    }, 60_000);
+
+    test("another repository with a file over the limit of one file stays and is named, also when the file grew late", async () => {
+      const at = await homely("true", null);
+      await at.place.close();
+      await at.open({ ...at.options, fileMost: 1 << 20 });
+      at.join();
+      const big = `${HOME}/src/big`, late = `${HOME}/src/late`;
+      const made = "mkdir src/big src/late; truncate -s 2M src/big/disk; echo b > src/big/note; echo l > src/late/note";
+      const grows = "(sleep 0.6; truncate -s 2M src/late/disk) </dev/null >/dev/null 2>&1 &";
+      expect(await at.run("1.1", `${made}; ${grows}`)).toEqual({ stays: [big], said: `fleetd: ${HOME} stays: ${big}\n` });
+      expect(at.has()).toEqual(["src/late/note"]);
+      await waitFor(() => at.at.op("1.1").home, 5_000, "the command's last file");
+      const gate = at.at.keeper.gate(false, true);
+      await waitFor(() => at.at.keeper.gated.has(gate), 5_000, "the gate");
+      expect([at.at.keeper.gatedStays, at.has()]).toEqual([[big, late], []]);
+      // Once they are small, both go whole.
+      expect(await at.run("1.2", "truncate -s 1 src/big/disk src/late/disk")).toEqual({ stays: undefined, said: "" });
+      expect(at.has()).toEqual(["src/big/disk", "src/big/note", "src/late/disk", "src/late/note"]);
+    });
+
+    /** A bot's own folder as it mostly lies, with its home and the temporary folder, and no file over 64 KiB taken. */
+    async function limited(most: { bytes: number; things: number } | null) {
+      const at = await homely("true", most, { fileMost: 64 << 10 }, "bots/mybot");
+      await at.place.close();
+      const tmp = join(at.dir, "tmp");
+      mkdirSync(tmp);
+      await at.open({ ...at.options, files: [at.options.files[0]!, { path: "/tmp", dir: tmp }, at.options.files[1]!] });
+      at.at.keeper = new FakeKeeper(at.record, { also: [HOME, "/tmp"] });
+      const [a, b] = link();
+      at.at.place.join(b);
+      at.at.keeper.join(a);
+      const gate = async () => {
+        const { keeper } = at.at;
+        // One asked before the link is ready goes nowhere.
+        const from = keeper.gate();
+        await waitFor(() => [...keeper.gated].some((n) => n >= from) || !keeper.gate(), 10_000, "the gate", 5);
+        return keeper.gatedStays!;
+      };
+      return { ...at, tmp, gate };
+    }
+
+    test("a repository that stays for a file over the limit stays after a command that changed something else", async () => {
+      const at = await limited(null);
+      const repo = `${HOME}/src/repo`;
+      expect((await at.run("1.1", "mkdir -p src/repo; truncate -s 1M src/repo/disk; echo r > src/repo/note")).stays).toEqual([repo]);
+      expect(await at.run("1.2", `echo x > ${at.tmp}/x`)).toEqual({ stays: [repo], said: "" });
+      expect([await at.gate(), at.has().filter((path) => path.startsWith("src/"))]).toEqual([[repo], []]);
+    });
+
+    test("whatever changes, each file is either in the record or named as one that stays", async () => {
+      const at = await limited({ bytes: 200_000, things: 25 });
+      const roots: [there: string, here: string][] = [[`${HOME}/bots/mybot`, at.work], ["/tmp", at.tmp], [HOME, at.home]];
+      const folders = [at.work, join(at.work, "d"), at.tmp, join(at.tmp, "a"), join(at.tmp, "b/c"), ...["src/one", "src/two", "src/two/d", ".config/one", ".config/two", ".local/share/one", ".local/share/two", "data"].map((name) => join(at.home, name))];
+      // Always the same steps.
+      let seed = 1;
+      const pick = (n: number) => (seed = (seed * 48_271) % 2_147_483_647) % n;
+      const sizes = [0, 5, 3_000, 30_000, 64 << 10, (64 << 10) + 1, 90_000, 1 << 20];
+      const any = () => join(folders[pick(folders.length)]!, `f${pick(4)}`);
+      const files = (dir: string): string[] => readdirSync(dir, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? files(join(dir, e.name)) : [join(dir, e.name)]));
+      const all = () => [...files(at.home), ...files(at.tmp)].sort();
+      const there = (path: string) => roots.flatMap(([to, from]) => (path.startsWith(`${from}/`) ? [to + path.slice(from.length)] : []))[0]!;
+      const done: string[] = [];
+      for (let step = 0; step < 400; step++) {
+        for (let n = pick(3); n >= 0; n--) {
+          const path = any(), size = sizes[pick(sizes.length)]!, what = pick(10);
+          const some = all();
+          const one = some.length ? some[pick(some.length)]! : undefined;
+          mkdirSync(dirname(path), { recursive: true });
+          if (what < 4 || !one) writeFileSync(path, String(pick(10)).repeat(size));
+          else if (what < 6) truncateSync(one, size);
+          else if (what < 8) rmSync(one);
+          else if (what < 9) renameSync(one, path);
+          else {
+            const folder = folders[pick(folders.length)]!;
+            if (folder !== at.work && folder !== at.tmp) rmSync(folder, { recursive: true, force: true });
+          }
+          done.push(`${step}: ${what} ${path.slice(at.dir.length)} ${one?.slice(at.dir.length)} ${size}`);
+        }
+        const stays = await at.gate();
+        const lost = all().filter((path) => {
+          const name = there(path);
+          if (stays.some((one) => name === one || name.startsWith(`${one}/`))) return false;
+          const has = at.record.files.get(name);
+          return !has || !readFileSync(path).equals(has);
+        });
+        expect({ lost: lost.map((path) => `${there(path)} ${statSync(path).size}`), after: lost.length ? done.slice(-12) : [], stays: lost.length ? stays : [] }).toEqual({ lost: [], after: [], stays: [] });
+      }
     }, 60_000);
 
     test("goes both ways with its rights and links, beside the bot's folder and not through it", async () => {

@@ -142,6 +142,8 @@ export async function remove(c: Ctx, caller: Caller, input: ProjectRemoveInput):
 
 /** How soon a delete whose node is offline looks again. */
 const OFFLINE_AGAIN_MS = 60_000;
+/** How soon a leave waits again while its reconnected node finishes sending its snapshot and `caught_up`. */
+const CATCHUP_AGAIN_MS = 5_000;
 
 /** How long adding a folder again waits for the delete of the bot that had it to finish. */
 export const READD_WAIT = { ms: 30_000, everyMs: 250 };
@@ -289,7 +291,7 @@ export function leaveJob(seams: Seams): OutsideJob {
       const c: Ctx = { service, team, seams, clock: service.clock };
       const go = await inTx(c, async (tx) => {
         if (machineId !== RUNNER_ID && !(await c.seams.machines.list(tx)).some((x) => x.machineId === machineId)) return undefined;
-        if (projectId === undefined) return { stays: true, used: false };
+        if (projectId === undefined) return { stays: true, used: false, caughtUp: true };
         // A repo taken out of a bot leaves that bot's checkout of it behind, which holds it no longer.
         const living = await tx`select 1 from projects where machine_id = ${machineId} and project_id = ${projectId}
           union all select 1 from repos where checkout_machine_id = ${machineId} and checkout_project_id = ${projectId}
@@ -297,12 +299,16 @@ export function leaveJob(seams: Seams): OutsideJob {
             or exists (select 1 from repos k where k.machine_id = c.bot_machine_id and k.project_id = c.bot_project_id and k.checkout_project_id = c.node_project_id))`;
         const others = await tx<{ root: string }[]>`select data ->> 'workspaceRoot' as root from projects where machine_id = ${machineId}
           union all select workspace_root from project_checkouts where run_machine_id = ${machineId} and node_project_id <> ${projectId}`;
-        return { stays: living.length > 0, used: folder !== undefined && others.some(({ root }) => isWithin(folder, root)) };
+        // Wait for the node's reconnect snapshot to commit before removing the leave job, or a stale snapshot arriving
+        // right after `leaveJob` finishes would no longer see the job in `leaving()` and would recreate the erased bot.
+        const caughtUp = machineId === RUNNER_ID || (await tx`select 1 from machine_links where machine_id = ${machineId} and live_link = link_id and caught_up is not null`).length > 0;
+        return { stays: living.length > 0, used: folder !== undefined && others.some(({ root }) => isWithin(folder, root)), caughtUp };
       });
       if (!go || (go.stays && threads.length === 0)) return;
       const link = await linkOf(c, machineId);
       if (!link.linked) throw Object.assign(offline(machineId), { retryAtMs: c.clock.now() + OFFLINE_AGAIN_MS });
       if (projectId !== undefined && !go.stays) {
+        if (!go.caughtUp) throw Object.assign(new Error(`${machineId} is still catching up`), { retryAtMs: c.clock.now() + CATCHUP_AGAIN_MS });
         const files = { ...(removeWorktrees ? { removeWorktrees } : {}), ...(removeFolder && !go.used && link.can(CAP_FOLDER_CHECKED) ? { removeFolder } : {}) };
         await nodeCall(c, machineId, "project", { op: "project_remove", projectId, erase: true, ...files }, REMOVE_TIMEOUT_MS);
         return;

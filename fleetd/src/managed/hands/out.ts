@@ -294,7 +294,7 @@ function* outgoingLot(files: Files, tree: Tree, lot: Pick<Lot, "no" | "after" | 
       if (first?.stat.ino !== row.ino || first.stat.mtimeMs !== row.mtime || first.stat.size !== row.size) files.unsure(row);
       if (!first) continue;
       const { ino, mtimeMs, mode } = first.stat;
-      if (files.work && (ino !== Math.abs(row.ino) || first.stat.size < row.size)) {
+      if (first.stat.size > files.fileMost || (files.work && (ino !== Math.abs(row.ino) || first.stat.size < row.size))) {
         closeAfter(first.fd, "file", undefined);
         continue;
       }

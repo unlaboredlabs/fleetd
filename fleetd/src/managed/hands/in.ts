@@ -7,7 +7,7 @@
 // thread (./unpack.ts), and come into their place with one rename each. Where something is there by then, what is in
 // such a folder goes the way of any other entry. The folders of a lot that is `late` are built while the place does
 // everything else: its sender waits for each piece, so that no command does.
-import { appendFileSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, statfsSync, symlinkSync } from "node:fs";
+import { closeSync, constants, fchownSync, fstatSync, lstatSync, mkdirSync, openSync, readlinkSync, readSync, rmSync, type Stats, statfsSync, symlinkSync } from "node:fs";
 import { readdir, rm } from "node:fs/promises";
 import { type Entry, type Lot, under } from "../../shared/managed/files.ts";
 import { BadMessage } from "../../shared/managed/wire.ts";
@@ -16,7 +16,7 @@ import { attachEbadf, closeAfter, closeLongFd, denied, type FdCheck, inspectEbad
 import { NAMED } from "./notices.ts";
 import { ContentHash, hashBytes } from "./out.ts";
 import { dress, gone, type Known, sameMtime, split, type Tree } from "./tree.ts";
-import { type Apart, type Built, folderName, type Made, Unpacking } from "./unpack.ts";
+import { type Apart, type Built, fill, folderName, type Made, Unpacking } from "./unpack.ts";
 import type { Owner } from "./user.ts";
 
 /** What the system says when a folder isn't there any more, or something else is. */
@@ -322,7 +322,14 @@ export class Incoming {
         hasher.push(content);
         ready.push({ entry, from, hasher });
       } else ready.push({ entry, from, hash: hashBytes(content) });
-      traced("append_file", "aside", () => appendFileSync(from, content, { mode: 0o600, flag: part ? "a" : "ax" }), this.#asideId);
+      traced("append_file", "aside", () => {
+        const fd = openSync(from, constants.O_WRONLY | constants.O_APPEND | (part ? 0 : constants.O_CREAT | constants.O_EXCL) | O_CLOEXEC, 0o600);
+        try {
+          fill(fd, content, part ? fstatSync(fd).size : 0);
+        } finally {
+          closeSync(fd);
+        }
+      }, this.#asideId);
       if (part === parts - 1) dress(from, entry.mode!, entry.mtime!, "aside");
     } else if (entry.kind === "link") {
       traced("symlink", "aside", () => symlinkSync(Buffer.from(content), next), this.#asideId);

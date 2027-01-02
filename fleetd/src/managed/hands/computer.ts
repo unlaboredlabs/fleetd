@@ -272,8 +272,6 @@ async function run(disk: string, work: string, real: string, dir: string, parts:
       cgroup: commands,
       containers: CONTAINERS,
       output: { path: output, dir: output },
-      // No per-command limit on the files that go along.
-      returnBytes: Number.POSITIVE_INFINITY,
       launch: prepareCommands(uid, gid, work, parts),
       ...(parts.root ? { owner: { uid, gid, sudo: true } } : {}),
     };
