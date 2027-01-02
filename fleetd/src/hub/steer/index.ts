@@ -433,7 +433,9 @@ export function waitingOn(hub: Hub, id: string, machineId: string): void {
 }
 
 export function cancelHeld(hub: Hub, taskId: string): void {
-  for (const steer of steers.heldForTask(hub.db, taskId)) fail(hub, steer, `${taskId} was cancelled.`);
+  // Those its node holds for the task's next run (`onReceipt`) too: no run comes that would bring them.
+  const kept = steers.open(hub.db).flatMap(({ steer }) => (steer.held && "taskId" in steer.target && steer.target.taskId === taskId ? [steer] : []));
+  for (const steer of [...steers.heldForTask(hub.db, taskId), ...kept]) fail(hub, steer, `${taskId} was cancelled.`);
 }
 
 function fail(hub: Hub, steer: Steer, why: string): void {
@@ -482,10 +484,16 @@ export function onReceipt(hub: Hub, machineId: string, r: SteerReceipt): void {
   if (steer.thread.machineId !== machineId || steer.thread.threadId !== r.sessionId || steer.runId !== r.runId) return void console.warn(`a receipt for ${r.steerId} from another thread`);
   // Held again for its task's resumed run: what its earlier run says of it is over.
   if (isFinal(steer.stage) || steers.isHeld(hub.db, steer.id)) return;
-  // The node kept this input for recovery. Record the hold on the displayed steer only: unlike
-  // the hub's held queue it must neither resend the input nor ignore this run's later receipts.
-  if (r.stage === "queued" && r.heldForRecovery && steer.stage === "queued" && !steer.held) {
-    steers.put(hub.db, { ...steer, held: true });
+  // The node holds this input for the session's next run, whatever became of its first one. Record that on the displayed
+  // steer only: unlike the hub's held queue it must neither resend the input nor ignore this run's later receipts.
+  if (r.stage === "queued" && r.heldForRecovery) {
+    if (steer.held) return;
+    const { deliveredAt: _d, how: _h, stoppedTool: _t, seenAt: _s, ...rest } = steer;
+    const kept: Steer = { ...rest, stage: "queued", held: true };
+    steers.put(hub.db, kept);
+    // A cancel came first: no run comes that would bring it.
+    const task = "taskId" in steer.target ? TaskRecords.get(hub.db.conn, steer.target.taskId)?.task : undefined;
+    if (task?.state === "cancelled") fail(hub, kept, `${task.taskId} was cancelled.`);
     return;
   }
   if (rankOf(r.stage) <= rankOf(steer.stage)) return;

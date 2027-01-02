@@ -29,7 +29,7 @@ import * as steers from "../src/hub/steer/store.ts";
 import { events } from "../src/hub/store/events.ts";
 import type { Steer, Task } from "../src/shared/contracts.ts";
 import type { AcpOut } from "../src/node/runner/host/acp.ts";
-import { Steers } from "../src/node/sessions/steers.ts";
+import { Inputs } from "../src/node/sessions/inputs.ts";
 import { CodexDriver } from "../src/node/runner/host/codex.ts";
 import type { SteerReceipt } from "../src/shared/sessions.ts";
 import { caller } from "./hub-helpers.ts";
@@ -211,7 +211,7 @@ test("busy Codex: RPC acceptance is not input; each matching completed user mess
   const model = "gpt-6.3-astra";
   const driver = new CodexDriver({ cwd: "/devbox", model, effort: "high", config: {}, approval: true, deny: [], allow: [], ask: [] }, undefined, () => {}, "s1");
   k.threadRow("s1", "running", "", { model });
-  const tracks = new Steers((receipt) => onReceipt(k.hub, P.machineId, receipt));
+  const tracks = new Inputs("s1", (receipt) => onReceipt(k.hub, P.machineId, receipt));
   const prompts: { id: string; text: string }[] = [];
   const feed = (out: AcpOut | undefined) => {
     for (const r of out?.replies ?? []) {
@@ -235,7 +235,7 @@ test("busy Codex: RPC acceptance is not input; each matching completed user mess
   const tool = { type: "mcpToolCall", id: "tool", server: "fleetd", tool: "agents", arguments: {} };
   event("item/started", tool);
   k.node.onSend = (s, message, opts) => {
-    tracks.track(s.thread.threadId, s.runId, s.id, true);
+    tracks.accept(s.runId, [s.id], true);
     feed(driver.send(s.runId, message, opts.mode ?? "plain"));
   };
   const { questionId } = k.t.askLead("T1", "Which colour?");
@@ -446,7 +446,9 @@ test("a fresh handoff protects the answer and its peer tag from sweeps during la
   expect(sweep(k.hub)).toBe(0);
   expect(k.ports.launches.at(-1)?.request.prompt.match(/Use the blue one/g)).toHaveLength(1);
   expect(steers.isHeld(k.hub.db, answer.id)).toBe(false);
-  expect(k.ports.launches.at(-1)?.request.steer).toEqual({ id: peer.id, riders: [answer.id] });
+  const { prompt, steer } = k.ports.launches.at(-1)!.request;
+  expect(steer).toEqual({ id: peer.id, riders: [answer.id], text: expect.stringContaining("Use the blue one") });
+  expect(prompt).toEndWith(`\n\n${steer!.text}`);
   const rebound = steers.get(k.hub.db, answer.id)!.steer;
   expect(rebound.thread).toEqual(k.t.get("T1")!.threadRef!);
   k.receipt(answer, "acknowledged");
@@ -511,7 +513,8 @@ test("message_agent and a peer note reach a queued agent once, in order, in its 
   const { machineId, request } = k.ports.launches[2]!;
   expect(request.prompt.match(/Layout, please|Use blue|Check spacing/g)).toEqual(["Layout, please", "Use blue", "Check spacing"]);
   const note = steerOf(k as never, peer.messageId);
-  expect(request.steer).toEqual({ id: note.id, riders: [steerId] });
+  expect(request.steer).toEqual({ id: note.id, riders: [steerId], text: expect.stringContaining("Use blue") });
+  expect(request.prompt).toEndWith(`\n\n${request.steer!.text}`);
   const { runId, sessionId } = launchIds(machineId, request.clientRequestId);
   expect(steers.get(k.hub.db, steerId)?.steer).toMatchObject({ runId, thread: { machineId, threadId: sessionId } });
   k.receipt(note, "delivered");
@@ -915,3 +918,45 @@ test.each([["ask", "yolo"], ["yolo", "unset"]] as const)(
     k.hub.shutdown.abort();
   },
 );
+
+for (const [when, steps] of [
+  ["told so before the cancel", ["held", "row", "cancel"]],
+  ["told so after the cancel", ["cancel", "held", "row"]],
+  ["whose turn had begun", ["delivered", "held", "row", "cancel"]],
+  ["whose turn had begun, told so after the cancel", ["delivered", "cancel", "held", "row"]],
+] as const)
+  test(`a task cancelled while it waits to be resumed: the sender of a message its node holds for that run is told (${when})`, async () => {
+    const k = await setup();
+    const s = steerOf(k as never, (await k.dm(["T1"], "first")).messageId);
+    k.threadRow("s1", "running");
+    const step = {
+      delivered: () => k.receipt(s, "delivered", { how: "turn" }),
+      held: () => k.receipt(s, "queued", { heldForRecovery: true }),
+      row: () => k.threadRow("s1", "interrupted"),
+      cancel: async () => {
+        await until(() => k.t.get("T1")?.state === "queued");
+        await k.t.cancel(k.lead, "T1");
+      },
+    };
+    if (steps[0] === "delivered") step.delivered();
+    k.thread("thread.failed", "s1", { runId: s.runId, reason: "stalled", error: { class: "stalled", message: "stalled at startup" } });
+    if ((steps as readonly string[]).indexOf("cancel") < (steps as readonly string[]).indexOf("row")) k.threadRow("s1", "interrupted");
+    for (const name of steps) if (name !== "delivered") await step[name]();
+    expect(list(k.hub.db, P, undefined, undefined, 50).messages[0]!.to[0]).toMatchObject({ outcome: "refused", detail: "T1 was cancelled." });
+    k.hub.shutdown.abort();
+  });
+
+test("a message its node holds after its turn began is worked on with the next one: its receipts go on from there", async () => {
+  const k = await setup();
+  const s = steerOf(k as never, (await k.dm(["T1"], "first")).messageId);
+  k.threadRow("s1", "running");
+  k.receipt(s, "delivered", { how: "turn" });
+  k.receipt(s, "queued", { heldForRecovery: true });
+  expect(steers.get(k.hub.db, s.id)?.steer).toMatchObject({ stage: "queued", held: true });
+  k.receipt(s, "delivered", { how: "joined" });
+  k.receipt(s, "acknowledged", { messageId: "m1", excerpt: "On it." });
+  const after = steers.get(k.hub.db, s.id)!.steer;
+  expect(after).toMatchObject({ stage: "acknowledged", how: "joined" });
+  expect(after.held).toBeUndefined();
+  k.hub.shutdown.abort();
+});

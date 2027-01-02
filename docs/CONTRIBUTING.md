@@ -133,6 +133,12 @@ list; the result is kept with all of those, Bun's version, the runner's image an
 - What many tests import has a folder of its own, as `fleetd/fakes/`: beside the tests, each new test file would run them all.
 
 A failure is kept too: a file that both passed and failed on the same inputs runs every time until one of them changes.
+
+While GitHub brings in a new version of the runner's image, its computers have either. A test file's pass on the newer one
+counts on the older one too, never the other way round, and a failure on either makes it run. The risk we take with this: a
+test that passes with the newer image's programs and would fail with the older one's isn't seen by day, only in a nightly run
+that gets the older image. Whole jobs (below), the speed budgets among them, take a pass from the same version alone.
+
 Nor does a whole job (the build, the compiled program, the site, the desktop and phone apps' checks) start again on files it passed on:
 its folders in `fleetd/scripts/reuse/jobs.ts`, every file outside them that their sources name by a relative path, all of `.github`,
 Bun's version and the runner's image. That list alone says whether a job runs. A job that reads a file in another way needs its folder there. So main starts nothing on the tree its

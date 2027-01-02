@@ -851,7 +851,7 @@ export function tasks(
       const [held] = await tx<LaunchMessages[]>`select pending_message as pending, resumed from tasks where n = ${n}`;
       const machineId = (await machines.runsOn?.(tx, task)) ?? machine;
       const { told, steer } = await launchMessages(tx, task, machineId, held!, handoff);
-      return { task, go: true, machine, runs, fresh, resumes: false, handoff: withPending(handoff.text, told.carried), steer,
+      return { task, go: true, machine, runs, fresh, resumes: false, handoff: withPending(handoff.text, told.carried), steer: steer && { ...steer, text: told.carried },
         hasBrief: handoff.hasBrief, switched: capacity && capacity.thread === thread?.threadId ? capacity.line : undefined };
     });
     // The stop it waits for may be its worktree's removal: that ends early, and what is left stays for it.

@@ -56,8 +56,9 @@ import type {
 /** model.rs `RuntimeMode`, kebab-case. */
 export type RuntimeMode = "full-access" | "approval-required";
 
-/** steer.rs `SteerTag`: the steer a send carries, and the ones riding along with it. */
-export type SteerTag = { id: SteerId; riders?: SteerId[] };
+/** steer.rs `SteerTag`: the steer a send carries, and the ones riding along with it. `text`, with a launch: their words,
+ * which its `prompt` has after the brief. */
+export type SteerTag = { id: SteerId; riders?: SteerId[]; text?: string };
 
 /** steer.rs `SteerReceipt`: a steer's receipt moved. */
 export type SteerReceipt = {

@@ -67,11 +67,18 @@ export class Store {
 
   /**
    * Whether `test` needs no run in `setting` on `tree`: it passed on the same inputs, and never failed on them. One that did
-   * both is unsteady, and runs each time until something it reads changes.
+   * both is unsteady, and runs each time until something it reads changes. Of two settings that differ in the runner image's
+   * version alone (`on`), a pass counts on the same version and on older ones, a failure on all.
    */
   holds(test: string, setting: string, tree: Tree): boolean {
-    const same = (this.data.results[setting]?.[test] ?? []).filter(([hash, steps]) => tree.hash(this.inputs(steps)) === hash);
-    return same.length > 0 && same.every(([, , passed]) => passed === 1);
+    const [rest, version] = setting.split("@");
+    const same = Object.entries(this.data.results).flatMap(([of, tests]) => {
+      const [its, ran] = of.split("@");
+      if (its !== rest) return [];
+      const found = (tests[test] ?? []).filter(([hash, steps]) => tree.hash(this.inputs(steps)) === hash);
+      return found.map(([, , passed]) => ({ passed: passed === 1, counts: ran === version || newer(ran, version) }));
+    });
+    return same.some(({ counts }) => counts) && same.every(({ passed }) => passed);
   }
 
   /** The milliseconds `test` last took. */
@@ -180,3 +187,14 @@ export class Store {
 
 /** One word for everything about a run that isn't a file its tests read. */
 export const setting = (facts: Record<string, string>): string => createHash("sha256").update(JSON.stringify(Object.entries(facts).sort())).digest("hex").slice(0, 16);
+
+/** `setting` on a runner image of `version`, as GitHub numbers them: `20261216.650`. */
+export const on = (setting: string, version = ""): string => `${setting}@${version}`;
+
+/** Whether image version `a` came after `b`. One that isn't made of numbers came after none, and none after it. */
+function newer(a = "", b = ""): boolean {
+  const [one, two] = [a, b].map((version) => (/^\d+(\.\d+)*$/.test(version) ? version.split(".").map(Number) : undefined));
+  if (!one || !two) return false;
+  const at = Array.from({ length: Math.max(one.length, two.length) }, (_, i) => (one[i] ?? 0) - (two[i] ?? 0)).find((by) => by !== 0);
+  return at !== undefined && at > 0;
+}

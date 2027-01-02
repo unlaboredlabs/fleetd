@@ -5,7 +5,7 @@ import { Registry } from "../src/hub/api/registry.ts";
 import { leads } from "../src/hub/leads/index.ts";
 import { type SendOpts, WriteQueue } from "../src/hub/queue/index.ts";
 import { onReceipt, RECEIPT_GRACE_MS, sweep } from "../src/hub/steer/index.ts";
-import { Steers } from "../src/node/sessions/steers.ts";
+import { Inputs } from "../src/node/sessions/inputs.ts";
 import { get, insert } from "../src/hub/steer/store.ts";
 import { store } from "../src/hub/store/hub_store.ts";
 import { events } from "../src/hub/store/events.ts";
@@ -103,8 +103,8 @@ test("the sweep leaves a queued input the node kept through host loss for its re
       taskId: "T1", by: "lead", queuedMs: clock.ms, request: "example",
     });
     const status = (status: string) => store(hub).threadUpsert({ thread: { ...thread, projectId: PROJECT.projectId, status, lastProgressAt: new Date(clock.ms).toISOString() } as never });
-    const node = new Steers((r) => onReceipt(hub, thread.machineId, r));
-    node.track(thread.threadId, steer.runId, steer.id, true);
+    const node = new Inputs(thread.threadId, (r) => onReceipt(hub, thread.machineId, r));
+    node.accept(steer.runId, [steer.id], true);
     status("waiting");
     clock.ms += RECEIPT_GRACE_MS + 5000;
     expect(sweep(hub)).toBe(0);
@@ -115,7 +115,8 @@ test("the sweep leaves a queued input the node kept through host loss for its re
     expect(sweep(hub)).toBe(0);
     expect(get(hub.db, steer.id)?.steer).toMatchObject({ stage: "queued", held: true });
     status("running");
-    node.carry("recover");
+    node.accept("recover");
+    node.hand("recover", node.held);
     node.started("recover", "recover", true);
     node.seen(["recover"]);
     node.text("recover", "m", "ok: answer 42");
