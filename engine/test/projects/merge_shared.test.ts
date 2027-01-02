@@ -86,11 +86,20 @@ test("a lead making it stricter reaches the limited bot sharing the repo, and it
   await one.service.db.transaction(a, (tx) => leadTurn(tx, at("web"), "lead-thread", { kind: "steer", personId: "p_ada" }));
   const lead = { threadId: "lead-thread", projectRef: at("web"), by: "lead:m1/web", agent: { kind: "lead" as const } };
   const setup = leadCalls({} as Seams).project_setup!;
-  await db.admin`insert into project_settings (team_id, machine_id, project_id, merge_mode) values (${a}, 'm1', 'pay', 'verify_after')
+  const payVerifies = () => db.admin`insert into project_settings (team_id, machine_id, project_id, merge_mode) values (${a}, 'm1', 'pay', 'verify_after')
     on conflict (team_id, machine_id, project_id) do update set merge_mode = excluded.merge_mode`;
+  await payVerifies();
   expect(await trainVerifies()).toBe(true);
-  const answer = await viewing(byBot(at("web")), () => setup(one.service, a, lead, { op: "project_setup", mergeMode: "test_first" } as never));
+  const stricter = () => viewing(byBot(at("web")), () => setup(one.service, a, lead, { op: "project_setup", mergeMode: "test_first" } as never));
+  const answer = await stricter();
   expect([await mode("web"), await mode("app"), await mode("pay")]).toEqual([null, null, null]);
   expect(await trainVerifies()).toBe(false);
   expect(JSON.stringify(answer)).not.toContain("pay");
+  // Sent again, the lead's refusal and the person's answer are the same whether or not the limited bot differs.
+  const picks = () => person.call<ProjectSettingsSetOutput>("project_settings_set", { ...at("web"), mergeMode: "test_first" });
+  const again = async () => [await stricter().catch(String), await picks()];
+  const same = await again();
+  expect(same[0]).toContain("Nothing to make stricter");
+  await payVerifies();
+  expect(await again()).toEqual(same);
 });
