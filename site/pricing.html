@@ -413,8 +413,7 @@ code{font:400 .92em/1 var(--mono);font-variant-ligatures:none}
     const plans = Array.isArray(d.plans) ? d.plans.filter((p) => p && typeof p.key === "string" && int(p.priceCents) && int(p.includedCents) && int(p.agentsAtOnce) && p.agentsAtOnce > 0) : [];
     if (plans.length) model.plans = plans.map((p) => ({ ...p, name: typeof p.name === "string" && p.name ? p.name : p.key }));
     const c = d.credits;
-    // Show the lower of the fallback and live answer until accounts.fleetd.dev/v1/plans says 10; remove once it does.
-    if (c && int(c.agentsAtOnce) && int(c.minCents) && int(c.months)) model.credits = { ...c, agentsAtOnce: Math.min(c.agentsAtOnce, model.credits.agentsAtOnce) };
+    if (c && int(c.agentsAtOnce) && int(c.minCents) && int(c.months)) model.credits = c;
     const sizes = Array.isArray(d.sizes) ? d.sizes.filter((s) => sized(s) && int(s.centsPerHour) && s.centsPerHour > 0) : [];
     if (sizes.length) model.sizes = sizes.toSorted((a, b) => a.centsPerHour - b.centsPerHour);
   };
