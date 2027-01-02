@@ -32,6 +32,7 @@ import { administrator } from "../people/tools.ts";
 import * as accounts from "./claude_accounts.ts";
 import { plainRefusal, tested } from "./account_stop.ts";
 import { toMachines } from "./claude_runner.ts";
+import { saving } from "./passes.ts";
 import { resumeLater } from "../projects/intro.ts";
 import { signinsChanged } from "../tasks/signed_out.ts";
 import { invalidateServed } from "../projects/models.ts";
@@ -47,30 +48,33 @@ const STARTED_NEXT = "Agents started from now on run this way; a running agent k
  * fleetd's computers (claude_signin, src/machines/join.ts), which seal the token they made (`signedIn`).
  */
 export async function connectSubscription(out: Out, seals: ClaudeSeal[], input: { add?: true; accountId?: string } = {}, pending?: slots.Pending) {
-  const { p, slot, before } = await within(out, async (tx) => {
+  const { p, slot } = await within(out, async (tx) => {
     const p = await me(tx, out.caller);
     const slot = pending?.slot ?? await slots.connect(tx, await accounts.setup(tx), p.personId, input, seals.map(seal => seal.machineId));
-    return { p, slot, before: await accounts.subscription(tx, slot) };
+    return { p, slot };
   });
   const account = slots.ownAccount(p.personId, slot);
   // A pasted token Claude refuses is never saved either, where the team's own machines can say so (the hub's tokenRefused).
   if (machineSignins() && !pending && (await refused(out, account, seals, undefined))) throw new ToolError("invalid", TOKEN_REFUSED, TOKEN_REFUSED_FIX);
-  const [held, problems] = await relayAccount(out, account, seals, undefined, before?.sealedOn ?? []);
-  if (held.length === 0) throw noneTook(problems);
-  const saved = await within(out, async (tx) => {
-    await eventsFirst(tx);
-    if (pending) await slots.completed(tx, "claude", p.personId, pending);
-    const was = await accounts.subscription(tx, slot, true);
-    const same = was?.sealedOn.some(old => held.some(seal => seal.fingerprint === old.fingerprint));
-    const subscription: ClaudeSubscription = { sealedOn: held, connectedAt: same && was ? was.connectedAt : isoMs(out.clock.now()), ...(pending ? { signedIn: true as const } : {}) };
-    await accounts.putSubscription(tx, slot, subscription);
-    if (!same) await reconnected({ ...out, tx }, slot);
-    await signinsChanged(tx);
-    return {
-      me: (await accounts.setup(tx)).person(p),
-      missingOn: await missingOn(tx, subscription.sealedOn),
-      next: withProblems(`${STARTED_NEXT} Press Test to try it with one tiny claude call.`, problems),
-    };
+  const saved = await saving(out, slot, async () => {
+    const before = await within(out, (tx) => accounts.subscription(tx, slot));
+    const [held, problems] = await relayAccount(out, account, seals, undefined, before?.sealedOn ?? []);
+    if (held.length === 0) throw noneTook(problems);
+    return await within(out, async (tx) => {
+      await eventsFirst(tx);
+      if (pending) await slots.completed(tx, "claude", p.personId, pending);
+      const was = await accounts.subscription(tx, slot, true);
+      const same = was?.sealedOn.some(old => held.some(seal => seal.fingerprint === old.fingerprint));
+      const subscription: ClaudeSubscription = { sealedOn: held, connectedAt: same && was ? was.connectedAt : isoMs(out.clock.now()), ...(pending ? { signedIn: true as const } : {}) };
+      await accounts.putSubscription(tx, slot, subscription);
+      if (!same) await reconnected({ ...out, tx }, slot);
+      await signinsChanged(tx);
+      return {
+        me: (await accounts.setup(tx)).person(p),
+        missingOn: await missingOn(tx, subscription.sealedOn),
+        next: withProblems(`${STARTED_NEXT} Press Test to try it with one tiny claude call.`, problems),
+      };
+    });
   });
   // A lead Claude refused for its sign-in carries on with this one, once the hosted runner holds it too.
   void toMachines(out).finally(() => signedInAgain(out));
@@ -211,48 +215,8 @@ export async function relay(out: Out, secret: accounts.NodeSecret, seals: Claude
   return [held, problems];
 }
 
-/** Restores the current key's endpoint on machines that a stale endpoint-only relay already updated. */
-export async function reconcileEndpoint<T extends { endpoint?: string; sealedOn: ClaudeSealedOn[] }>(
-  out: Out,
-  secret: accounts.NodeSecret,
-  read: (tx: Tx, lock?: boolean) => Promise<T | undefined>,
-  put: (tx: Tx, row: T) => Promise<void>,
-  machines: string[],
-  endpoint: string | undefined,
-  spread: () => void,
-): Promise<void> {
-  let pending = machines;
-  let target = endpoint;
-  for (let attempt = 0; attempt < 3 && pending.length > 0; attempt++) {
-    const set = target !== undefined ? { endpoint: target } : {};
-    const failed: string[] = [];
-    for (const m of pending) {
-      try {
-        if (fingerprintOf(await sessionCall(out, m, secret.call(set))) === undefined) failed.push(m);
-      } catch {
-        failed.push(m);
-      }
-    }
-    const next = await within(out, async (tx) => {
-      const now = await read(tx, true);
-      if (!now) return undefined;
-      if (now.endpoint !== target) {
-        return { endpoint: now.endpoint, machines: pending.filter((m) => now.sealedOn.some((s) => s.machineId === m)) };
-      }
-      if (failed.length > 0) {
-        const rest = now.sealedOn.filter((s) => !failed.includes(s.machineId));
-        if (rest.length > 0 && rest.length !== now.sealedOn.length) await put(tx, { ...now, sealedOn: rest });
-      }
-      return undefined;
-    });
-    if (!next) {
-      if (failed.length > 0) spread();
-      return;
-    }
-    pending = next.machines;
-    target = next.endpoint;
-  }
-}
+/** Whether an address saved alone found another value on a machine than `before` says, left by a save that ended halfway. */
+export const strays = (before: ClaudeSealedOn[], held: ClaudeSealedOn[]) => held.some((h) => !before.some((b) => b.fingerprint === h.fingerprint));
 
 /**
  * Whether the endpoint refuses the key in `seals`, or Claude the person's token there (401 or 403), tried once on the
@@ -312,48 +276,34 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["claude_hub_
 
   claude_hub_api_set: outside(async (out, input) => {
     const endpoint = input.endpoint;
-    const { by, seals, before } = await within(out, async (tx) => {
+    const { by, seals } = await within(out, async (tx) => {
       const by = await requireAdministrator(tx, out.caller);
       const seals = checkSeals(input.sealed ?? []);
       const problem = endpoint === undefined ? undefined : endpointProblem(endpoint);
       if (problem !== undefined) throw new ToolError("invalid", `The endpoint ${problem}.`);
-      const before = await accounts.hubApi(tx);
-      if (seals.length === 0 && !before) {
-        throw new ToolError("invalid", "The workspace has no API key to keep.", "Paste the key: the app seals it to each machine.");
-      }
-      return { by, seals, before };
+      return { by, seals };
     });
     // A key Claude refuses is never saved: no machine gets it, and the one before it stays (the hub's keyRefused).
     if (seals.length > 0 && (await refused(out, { kind: "hub" }, seals, endpoint))) throw new ToolError("invalid", KEY_REFUSED, KEY_REFUSED_FIX);
-    const [held, problems] = await relayAccount(out, { kind: "hub" }, seals, endpoint, before?.sealedOn ?? []);
-    if (held.length === 0) throw noneTook(problems);
-    // A new key or endpoint was never tried.
-    const api = {
-      ...(endpoint !== undefined ? { endpoint } : {}),
-      sealedOn: held,
-      updatedAt: isoMs(out.clock.now()),
-      updatedBy: refOf(by),
-    };
-    const wrote = await within(out, async (tx) => {
-      if (seals.length === 0) {
-        const now = await accounts.hubApi(tx, true);
-        if (!now) throw new ToolError("invalid", "The workspace has no API key to keep.", "Paste the key: the app seals it to each machine.");
-        const sameBefore = before!.sealedOn.some((b) => now.sealedOn.some((s) => s.fingerprint === b.fingerprint));
-        const allCurrent = held.every((h) => now.sealedOn.some((s) => s.fingerprint === h.fingerprint));
-        if (!sameBefore || !allCurrent) {
-          const beforeIds = new Set(before!.sealedOn.map((s) => s.machineId));
-          const machines = now.sealedOn.filter((s) => beforeIds.has(s.machineId)).map((s) => s.machineId);
-          return { stale: { endpoint: now.endpoint, machines } };
-        }
-      }
-      await accounts.putHubApi(tx, api);
-      return { missing: await missingOn(tx, api.sealedOn) };
+    const { api, missing, problems } = await saving(out, accounts.HUB, async () => {
+      const before = await within(out, (tx) => accounts.hubApi(tx));
+      if (seals.length === 0 && !before) throw new ToolError("invalid", "The workspace has no API key to keep.", "Paste the key: the app seals it to each machine.");
+      const [held, problems] = await relayAccount(out, { kind: "hub" }, seals, endpoint, before?.sealedOn ?? []);
+      if (held.length === 0) throw noneTook(problems);
+      if (seals.length === 0 && strays(before!.sealedOn, held)) throw new ToolError("invalid", "A machine holds another API key than the one saved.", "Paste the key again, with the endpoint.");
+      // A new key or endpoint was never tried.
+      const api = {
+        ...(endpoint !== undefined ? { endpoint } : {}),
+        sealedOn: held,
+        updatedAt: isoMs(out.clock.now()),
+        updatedBy: refOf(by),
+      };
+      const missing = await within(out, async (tx) => {
+        await accounts.putHubApi(tx, api);
+        return await missingOn(tx, api.sealedOn);
+      });
+      return { api, missing, problems };
     });
-    if (wrote.stale) {
-      await reconcileEndpoint(out, accounts.claudeSecret({ kind: "hub" }), accounts.hubApi, accounts.putHubApi, wrote.stale.machines, wrote.stale.endpoint, () => void toMachines(out));
-      throw new ToolError("invalid", "The workspace's API key changed while saving the endpoint.", "Save the endpoint again.");
-    }
-    const missing = wrote.missing;
     // Kept for the hosted runner, and brought to it if the app sealed it nothing (./claude_runner.ts). A lead Claude
     // refused for its sign-in carries on with this one, once the runner holds it too.
     void toMachines(out).finally(() => signedInAgain(out));
@@ -365,18 +315,18 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["claude_hub_
   }),
 
   claude_hub_api_remove: outside(async (out) => {
-    const before = await within(out, async (tx) => {
-      await requireAdministrator(tx, out.caller);
-      const before = await accounts.hubApi(tx, true);
-      if (before) await accounts.removeHubApi(tx);
+    await within(out, (tx) => requireAdministrator(tx, out.caller));
+    const before = await saving(out, accounts.HUB, async () => {
+      const before = await within(out, async (tx) => {
+        await requireAdministrator(tx, out.caller);
+        const before = await accounts.hubApi(tx, true);
+        if (before) await accounts.removeHubApi(tx);
+        return before;
+      });
+      await accounts.forgetOn(out, { kind: "hub" }, (before?.sealedOn ?? []).map((x) => x.machineId));
       return before;
     });
     if (before) {
-      await accounts.forgetOn(
-        out,
-        { kind: "hub" },
-        before.sealedOn.map((x) => x.machineId),
-      );
       // A lead Claude refused on the key carries on with what it runs on now (the owner's subscription, a machine's
       // own login), as on a key saved; once, so one refused again waits for the next change.
       void signedInAgain(out);
@@ -447,65 +397,67 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["claude_hub_
       await accounts.claudeSecret(slots.ownAccount(p.personId, slot)).ready(tx, m);
       if (!(await signinReady(tx, m))) throw new ToolError("machine_offline", `${m} went offline before the sign-in ended.`, `${SIGN_IN_AGAIN.slice(0, -1)} while ${m} is online.`);
     });
-    // A computer's sign-in waits on after a code Claude refused, for the right one, as the hub's does.
-    const answer = await sessionCall(out, m, { op: "claude_signin", personId: slot, ...(code !== undefined ? { code } : {}) }).catch(async (e: unknown) => {
-      if (code === undefined) await ended();
-      throw e;
-    });
     if (code === undefined) {
+      const answer = await sessionCall(out, m, { op: "claude_signin", personId: slot }).catch(async (e: unknown) => {
+        await ended();
+        throw e;
+      });
       if (typeof answer.loginUrl !== "string") throw new ToolError("failed", `${m} gave no page to sign in at.`, SIGN_IN_AGAIN);
       await within(out, (tx) => slots.pageCame(tx, "claude", p.personId, pending, out.clock.now() + SIGNIN_WAIT_MS));
       return { loginUrl: answer.loginUrl, next: SIGNIN_NEXT } as never;
     }
-    const fingerprint = fingerprintOf(answer);
-    if (fingerprint === undefined) throw new ToolError("failed", `${m} kept no subscription.`, SIGN_IN_AGAIN);
-    const subscription: ClaudeSubscription = { sealedOn: [{ machineId: m, fingerprint }], connectedAt: isoMs(out.clock.now()), signedIn: true };
-    const { saved, gone } = await within(out, async (tx) => {
-      await eventsFirst(tx);
-      await slots.completed(tx, "claude", p.personId, pending);
-      const was = await accounts.subscription(tx, slot, true);
-      const same = was?.sealedOn.some(seal => seal.fingerprint === fingerprint);
-      if (same && was) subscription.connectedAt = was.connectedAt;
-      await accounts.putSubscription(tx, slot, subscription);
-      if (!same) await reconnected({ ...out, tx }, slot);
-      await signinsChanged(tx);
-      // A new bot's intro held for want of a working Claude starts now (src/projects/intro.ts).
-      await resumeLater(tx);
-      const prior = new Set([...before, ...(was?.sealedOn ?? [])].map((x) => x.machineId));
-      return {
-        saved: { me: (await accounts.setup(tx)).person(p), missingOn: await missingOn(tx, subscription.sealedOn) },
-        gone: [...prior].filter((x) => x !== m),
-      };
+    const saved = await saving(out, slot, async () => {
+      // A computer's sign-in waits on after a code Claude refused, for the right one, as the hub's does.
+      const fingerprint = fingerprintOf(await sessionCall(out, m, { op: "claude_signin", personId: slot, code }));
+      if (fingerprint === undefined) throw new ToolError("failed", `${m} kept no subscription.`, SIGN_IN_AGAIN);
+      const subscription: ClaudeSubscription = { sealedOn: [{ machineId: m, fingerprint }], connectedAt: isoMs(out.clock.now()), signedIn: true };
+      const { saved, gone } = await within(out, async (tx) => {
+        await eventsFirst(tx);
+        await slots.completed(tx, "claude", p.personId, pending);
+        const was = await accounts.subscription(tx, slot, true);
+        const same = was?.sealedOn.some(seal => seal.fingerprint === fingerprint);
+        if (same && was) subscription.connectedAt = was.connectedAt;
+        await accounts.putSubscription(tx, slot, subscription);
+        if (!same) await reconnected({ ...out, tx }, slot);
+        await signinsChanged(tx);
+        // A new bot's intro held for want of a working Claude starts now (src/projects/intro.ts).
+        await resumeLater(tx);
+        const prior = new Set([...before, ...(was?.sealedOn ?? [])].map((x) => x.machineId));
+        return {
+          saved: { me: (await accounts.setup(tx)).person(p), missingOn: await missingOn(tx, subscription.sealedOn) },
+          gone: [...prior].filter((x) => x !== m),
+        };
+      });
+      // The new token replaces the one before everywhere: the other machines forget theirs, then get this one from m.
+      await accounts.forgetOn(out, slots.ownAccount(p.personId, slot), gone);
+      return saved;
     });
-    // The new token replaces the one before everywhere: the other machines forget theirs, then get this one from m.
-    await accounts.forgetOn(out, slots.ownAccount(p.personId, slot), gone);
     void toMachines(out).finally(() => signedInAgain(out));
     return { signedIn: true, ...saved, next: STARTED_NEXT } as never;
   }),
 
   claude_subscription_remove: outside(async (out, input) => {
     // The row and its `people.changed` go together; the nodes drop the token after.
-    const { account, before, mine } = await within(out, async (tx) => {
-      await eventsFirst(tx);
+    const { p, account } = await within(out, async (tx) => {
       const p = await me(tx, out.caller);
-      const account = slots.named(await accounts.setup(tx), p.personId, input.accountId);
-      const slot = accounts.accountKey(account);
-      await tx`delete from model_signin_on where provider = 'claude' and person_id = ${p.personId} and coalesce(account,person_id) = ${slot}`;
-      const before = await accounts.subscription(tx, slot, true);
-      if (before) {
-        await accounts.removeSubscription(tx, slot);
-        await announce(tx, out.clock.now(), { change: "account_removed", person: refOf(p), by: refOf(p) }, `${p.name} removed their Claude subscription`);
-      }
-      return { account, before, mine: (await accounts.setup(tx)).person(p) };
+      return { p, account: slots.named(await accounts.setup(tx), p.personId, input.accountId) };
     });
-    if (before) {
-      await accounts.forgetOn(
-        out,
-        account,
-        before.sealedOn.map((x) => x.machineId),
-      );
-      void signedInAgain(out);
-    }
+    const slot = accounts.accountKey(account);
+    const { before, mine } = await saving(out, slot, async () => {
+      const gone = await within(out, async (tx) => {
+        await eventsFirst(tx);
+        await tx`delete from model_signin_on where provider = 'claude' and person_id = ${p.personId} and coalesce(account,person_id) = ${slot}`;
+        const before = await accounts.subscription(tx, slot, true);
+        if (before) {
+          await accounts.removeSubscription(tx, slot);
+          await announce(tx, out.clock.now(), { change: "account_removed", person: refOf(p), by: refOf(p) }, `${p.name} removed their Claude subscription`);
+        }
+        return { before, mine: (await accounts.setup(tx)).person(p) };
+      });
+      await accounts.forgetOn(out, account, (gone.before?.sealedOn ?? []).map((x) => x.machineId));
+      return gone;
+    });
+    if (before) void signedInAgain(out);
     return { me: mine, next: STARTED_NEXT } as never;
   }),
 

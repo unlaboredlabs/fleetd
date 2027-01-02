@@ -19,6 +19,7 @@ import { machineLink } from "../link/area.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { listPeople } from "../people/store.ts";
 import { sessionCall } from "./node.ts";
+import { alone } from "./passes.ts";
 import { setThreadAccountKey } from "./thread_accounts.ts";
 
 export { accountFromKey, accountKey, isRefusal, type Refusal, type Whose } from "fleetd/hub/claude_accounts/setup";
@@ -26,12 +27,12 @@ export { accountFromKey, accountKey, isRefusal, type Refusal, type Whose } from 
 export { Setup };
 
 export const TURN_PAYERS = "leads.turn_payers";
-const HUB = "hub";
+export const HUB = "hub";
 /** The team's Gemini API key's row (./gemini_tools.ts): no person's, so no subscription. */
-const GEMINI = "gemini";
+export const GEMINI = "gemini";
 /** The team's OpenAI API key's row (./openai_tools.ts), the same way. */
-const OPENAI = "openai";
-const XAI = "xai";
+export const OPENAI = "openai";
+export const XAI = "xai";
 const MEMBERS_USE_HUB_API = "members_use_hub_api";
 
 async function get<T>(tx: Tx, account: string, lock = false): Promise<T | undefined> {
@@ -264,5 +265,5 @@ export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
 /** `vault.claude_forget`: it holds no transaction while a node answers; run again, it only asks the nodes again. */
 export const forgetJob = outsideJob(async (run, job) => {
   const { account, machines } = job.data as ForgetData;
-  await forgetOn(run, account, machines);
+  await alone(run, accountKey(account), () => forgetOn(run, account, machines));
 });

@@ -16,6 +16,7 @@ const gemini = keyTools({
   name: "Gemini",
   platform: "Google AI Studio",
   op: "gemini_key",
+  row: accounts.GEMINI,
   cap: CAP_GEMINI_KEY,
   testCaps: [CAP_GEMINI_KEY_TEST],
   read: accounts.geminiKey,
