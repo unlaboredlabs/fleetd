@@ -27,13 +27,14 @@ are bought, and limits set, in the desktop or web app.
 
 | Plan | Per month | Computer time included | Agents at once |
 |---|---|---|---|
-| Solo | $20 | $30 (1,000 hours) | 25 |
-| Team | $50 | $60 (2,000 hours) | 100 |
-| Scale | $200 | $260 (8,600 hours) | 300 |
+| Solo | $20 | $20 (666 hours) | 25 |
+| Team | $50 | $50 (1,666 hours) | 100 |
+| Scale | $200 | $200 (6,666 hours) | 300 |
 
 - Leads don't count toward agents at once. With credits and no plan, it's 25.
 - Hours are on the smallest computer, at $0.03 an hour; a bigger one uses the same dollars faster.
 - Included time is used before credits, and doesn't roll over.
+- A plan keeps the included computer time it came with when you bought it, unless we give 30 days' notice.
 - A plan change applies from the next month. Cancelling stops renewal at the end of the paid month.
 - Prices are in US dollars, plus VAT where it applies, shown at checkout.
 

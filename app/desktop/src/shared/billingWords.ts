@@ -17,18 +17,16 @@ export const planLine = (state: BillingState, nowMs: number): string | null => {
 };
 
 /**
- * `cents` of computer time as hours of the smallest computer `rates` has, rounded down to two figures as the pricing
- * page says them ("1,000 hours", "8,600 hours"); undefined with no rate.
+ * `cents` of computer time as whole hours of the smallest computer `rates` has, rounded down as the pricing page says
+ * them ("666 hours", "1,666 hours", "6,666 hours"); undefined with no rate.
  */
 export const hoursWord = (cents: number, rates: BillingState["rates"]): string | undefined => {
   const least = Math.min(...rates.map((r) => r.centsPerHour).filter((c) => c > 0));
   if (!Number.isFinite(least)) return undefined;
-  const h = cents / least;
-  const step = 10 ** Math.max(0, Math.floor(Math.log10(Math.max(h, 1))) - 1);
-  return `${(Math.floor(h / step) * step).toLocaleString("en-US")} hours`;
+  return `${Math.floor(cents / least).toLocaleString("en-US")} hours`;
 };
 
-/** What a plan gives, as the pricing page says it: "$50 a month, $60 of computer time (2,000 hours on the smallest
+/** What a plan gives, as the pricing page says it: "$50 a month, $50 of computer time (1,666 hours on the smallest
  * computer), 100 agents at once" (the hours with the rates, the agents when the cloud says). */
 export const planTerms = (offer: BillingState["plans"][number], currency: string, rates: BillingState["rates"] = []): string => {
   const hours = hoursWord(offer.creditsCents, rates);
