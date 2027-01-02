@@ -59,6 +59,8 @@ class Node {
   readonly holds = new Map<string, { value: string; endpoint?: string }>();
   afterReply?: (call: KeyCall) => Promise<void> | void;
   onDeliver?: (call: KeyCall, value: string) => Promise<void> | void;
+  /** Once it sealed what it holds to another, before its answer leaves. */
+  onReseal?: () => Promise<void> | void;
   /** Once it kept what it was sent, before its answer leaves. */
   afterKept?: (value: string, endpoint?: string) => Promise<void> | void;
   private readonly secret = new Uint8Array(randomBytes(32));
@@ -86,6 +88,24 @@ class Node {
     return this;
   }
 
+  async unlink(): Promise<void> {
+    this.node.close();
+    await until(async () => !(await this.t.link(this.machineId))?.connection_id, `${this.machineId} unlinked`);
+  }
+
+  /** Keeps the next delivery of `value` under way until it is released: others pass it. */
+  hold(value: string): { arrived: Promise<void>; release: () => void } {
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    this.onDeliver = async (_call, sent) => {
+      if (sent !== value) return;
+      this.onDeliver = undefined;
+      arrived.resolve();
+      await release.promise;
+    };
+    return { arrived: arrived.promise, release: release.resolve };
+  }
+
   seal(value: string) {
     return { machineId: this.machineId, sealed: Buffer.from(sealBox(publicKeyOf(this.secret), new Uint8Array(Buffer.from(value)))).toString("base64") };
   }
@@ -107,6 +127,7 @@ class Node {
       const held = this.holds.get(resealKey);
       if (!held || !c.to) return ok({ kind: "secret_resealed" });
       const sealed = Buffer.from(sealBox(new Uint8Array(Buffer.from(c.to, "base64")), new Uint8Array(Buffer.from(held.value)))).toString("base64");
+      await this.onReseal?.();
       return ok({ kind: c.op === "claude_account_reseal" ? "claude_account_resealed" : "secret_resealed", sealed });
     }
     const map: Record<string, [string, string]> = {
@@ -397,4 +418,193 @@ for (const spec of [
     await delivered(t);
     expect(everywhere()).toEqual([spec.replacement, spec.replacement, spec.replacement]);
   });
+}
+
+const ENDPOINTS = ["https://one.example/v1", "https://two.example/v1", "https://three.example/v1"] as const;
+const SECRETS = [
+  { name: "OpenAI", account: "openai", tool: "openai_key", pass: spreadSecrets, address: true },
+  { name: "xAI", account: "xai", tool: "xai_key", pass: spreadSecrets, address: true },
+  { name: "Gemini", account: "gemini", tool: "gemini_key", pass: spreadSecrets, address: true },
+  { name: "Claude hub API", account: "hub", tool: "claude_hub_api", pass: toMachines, address: true },
+  { name: "Claude subscription", account: OWNER, tool: "claude_subscription", pass: toMachines, address: false },
+  { name: "1Password token", account: `op ${OWNER}`, tool: "onepassword", pass: spreadSecrets, address: false },
+] as const;
+
+for (const spec of SECRETS) {
+  const value = (n: number) => (spec.tool === "onepassword" ? `ops_value_${n}` : `sk-value-${n}`);
+  /** What a machine holds once it has the `n`th save. */
+  const holds = (n: number) => ({ value: value(n), ...(spec.address ? { endpoint: ENDPOINTS[n - 1]! } : {}) });
+  const start = async (name: string) => {
+    const { t, owner, devbox } = await setupTeam(`${name}-${spec.tool.replaceAll("_", "-")}`);
+    const second = await new Node(t, "second").link(0);
+    const save = async (n: number, on: Node[]) => {
+      const saved = await owner.call<{ refused?: unknown }>(`${spec.tool}_set`, { sealed: on.map((m) => m.seal(value(n))), ...(spec.address ? { endpoint: ENDPOINTS[n - 1] } : {}) });
+      expect(saved.refused).toBeUndefined();
+    };
+    const older = () => spec.pass({ service: two.service, team: t.id }, "second");
+    return { t, owner, devbox, second, save, older, held: (m: Node) => m.holds.get(spec.account) };
+  };
+
+  test(`${spec.name}: an old one under way when it was removed doesn't stay after a new one is saved`, async () => {
+    const { t, owner, devbox, second, save, older, held } = await start("remove-save");
+    await save(1, [devbox, second]);
+    await delivered(t);
+    const late = second.hold(value(1));
+    const pass = older();
+    await late.arrived;
+    await owner.call(`${spec.tool}_remove`);
+    second.afterKept = async (sent) => {
+      if (sent !== value(2)) return;
+      second.afterKept = undefined;
+      late.release();
+      await pass;
+      expect(held(second)).toEqual(holds(1));
+    };
+    await save(2, [devbox, second]);
+    expect(second.afterKept).toBeUndefined();
+    await delivered(t);
+    expect([held(devbox), held(second)]).toEqual([holds(2), holds(2)]);
+  });
+
+  test(`${spec.name}: an old one recorded between two saves and a third doesn't stay`, async () => {
+    const { t, devbox, second, save, older, held } = await start("third-save");
+    await save(1, [devbox, second]);
+    await delivered(t);
+    const late = second.hold(value(1));
+    const pass = older();
+    await late.arrived;
+    // The service's copy of a Claude account stays the first save's meanwhile.
+    const reseal = Promise.withResolvers<void>();
+    devbox.onReseal = second.onReseal = () => reseal.promise;
+    await save(2, [devbox]);
+    second.afterKept = async (sent) => {
+      if (sent !== value(3)) return;
+      second.afterKept = undefined;
+      late.release();
+      await pass;
+      expect(held(second)).toEqual(holds(1));
+    };
+    await save(3, [devbox, second]);
+    expect(second.afterKept).toBeUndefined();
+    reseal.resolve();
+    await delivered(t);
+    expect([held(devbox), held(second)]).toEqual([holds(3), holds(3)]);
+  });
+
+  if (spec.pass === spreadSecrets) {
+    test(`${spec.name}: an old one still being sealed isn't sent over the only new one`, async () => {
+      const { t, devbox, second, save, older, held } = await start("sole-seal");
+      await save(1, [devbox, second]);
+      await delivered(t);
+      const asked = Promise.withResolvers<void>();
+      const sealed = Promise.withResolvers<void>();
+      devbox.onReseal = async () => {
+        asked.resolve();
+        await sealed.promise;
+      };
+      const pass = older();
+      await asked.promise;
+      await save(2, [second]);
+      devbox.onReseal = undefined;
+      sealed.resolve();
+      await pass;
+      await delivered(t);
+      expect(held(second)).toEqual(holds(2));
+    });
+
+    for (const during of [false, true]) {
+      test(`${spec.name}: one sealed from a save not read yet doesn't stay when it lands ${during ? "during" : "after"} the next save`, async () => {
+        const { t, devbox, second, save, older, held } = await start(`other-${during}`);
+        await save(1, [devbox, second]);
+        await delivered(t);
+        // `devbox` has the second save, the row not yet: a pass has it seal that, with the first one's address.
+        const late = second.hold(value(2));
+        let pass: Promise<void> | undefined;
+        devbox.afterKept = async () => {
+          devbox.afterKept = undefined;
+          pass = older();
+          await late.arrived;
+        };
+        await save(2, [devbox, second]);
+        const land = async () => {
+          late.release();
+          await pass;
+        };
+        if (during) {
+          second.afterKept = async (sent) => {
+            if (sent !== value(3)) return;
+            second.afterKept = undefined;
+            await land();
+          };
+        }
+        await save(3, [devbox, second]);
+        expect(second.afterKept).toBeUndefined();
+        if (!during) await land();
+        await delivered(t);
+        expect([held(devbox), held(second)]).toEqual([holds(3), holds(3)]);
+      });
+    }
+  }
+
+  if (spec.account === OWNER) {
+    test(`${spec.name}: the service's older copy isn't sent over the only new one`, async () => {
+      const { t, owner, second, save, older, held } = await start("sole-copy");
+      await owner.call("claude_hub_api_set", { sealed: [second.seal("sk-hub")] });
+      await save(1, [second]);
+      await delivered(t);
+      // The pass read the first save, and sends the workspace's key before it.
+      const late = second.hold("sk-hub");
+      const pass = older();
+      await late.arrived;
+      const reseal = Promise.withResolvers<void>();
+      second.onReseal = () => reseal.promise;
+      await save(2, [second]);
+      late.release();
+      await pass;
+      reseal.resolve();
+      await delivered(t);
+      expect(held(second)).toEqual(holds(2));
+    });
+    test(`${spec.name}: an old one that lands while the machine with the new one is away doesn't stay`, async () => {
+      const { t, devbox, second, save, older, held } = await start("away");
+      await save(1, [devbox, second]);
+      await delivered(t);
+      const late = second.hold(value(1));
+      const pass = older();
+      await late.arrived;
+      const reseal = Promise.withResolvers<void>();
+      devbox.onReseal = second.onReseal = () => reseal.promise;
+      await save(2, [devbox, second]);
+      await devbox.unlink();
+      late.release();
+      await pass;
+      reseal.resolve();
+      await delivered(t);
+      devbox.onReseal = undefined;
+      await devbox.link(0);
+      await delivered(t);
+      expect([held(devbox), held(second)]).toEqual([holds(2), holds(2)]);
+    });
+  }
+
+  if (spec.address) {
+    test(`${spec.name}: the only machine left holding it doesn't stay on the old address`, async () => {
+      const { t, owner, devbox, second, save, older, held } = await start("sole-address");
+      await save(1, [devbox, second]);
+      await delivered(t);
+      const late = second.hold(value(1));
+      const pass = older();
+      await late.arrived;
+      await devbox.unlink();
+      expect((await owner.call<{ refused?: unknown }>(`${spec.tool}_set`, { endpoint: ENDPOINTS[1] })).refused).toBeUndefined();
+      late.release();
+      await pass;
+      await delivered(t);
+      const now = { value: value(1), endpoint: ENDPOINTS[1] };
+      expect(held(second)).toEqual(now);
+      await devbox.link(0);
+      await delivered(t);
+      expect([held(devbox), held(second)]).toEqual([now, now]);
+    });
+  }
 }

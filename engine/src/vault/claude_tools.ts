@@ -56,9 +56,9 @@ export async function connectSubscription(out: Out, seals: ClaudeSeal[], input: 
   // A pasted token Claude refuses is never saved either, where the team's own machines can say so (the hub's tokenRefused).
   if (machineSignins() && !pending && (await refused(out, account, seals, undefined))) throw new ToolError("invalid", TOKEN_REFUSED, TOKEN_REFUSED_FIX);
   const look = async (tx: Tx) => (await eventsFirst(tx), await accounts.seen(tx, slot, true));
-  const saved = await relaySaved(out, { ...sentTo(account), seals, seen, look }, async (tx, { held, problems, moved }) => {
+  const saved = await relaySaved(out, { ...sentTo(account), seals, seen, look }, async (tx, { held, problems, moved, again }) => {
     if (moved) return undefined;
-    if (pending) await slots.completed(tx, "claude", p.personId, pending);
+    if (pending && !again) await slots.completed(tx, "claude", p.personId, pending);
     const was = await accounts.subscription(tx, slot, true);
     const same = was?.sealedOn.some(old => held.some(seal => seal.fingerprint === old.fingerprint));
     const subscription: ClaudeSubscription = { sealedOn: held, connectedAt: same && was ? was.connectedAt : isoMs(out.clock.now()), ...(pending ? { signedIn: true as const } : {}) };
@@ -215,6 +215,9 @@ export async function relay(out: Out, secret: accounts.NodeSecret, seals: Claude
  * brings what the row says: the old key or address can reach a machine after this save did, and be recorded as the one
  * it should hold. The row then `moved` since the save read it, so `write` answers undefined, having written nothing, and
  * the save is sent again. A pass that records after the commit finds another value in the row and brings that.
+ *
+ * With no row yet there is nothing a pass could move: one may still bring what was removed just before. So the first
+ * save of a secret is sent once more after its row is written, and that second time goes by the row as above.
  */
 export async function relaySaved<T>(
   out: Out,
@@ -229,17 +232,25 @@ export async function relaySaved<T>(
     look: (tx: Tx) => Promise<accounts.Seen>;
     none?: (problems: string[]) => ToolError;
   },
-  write: (tx: Tx, sent: { held: ClaudeSealedOn[]; problems: string[]; before: ClaudeSealedOn[]; moved: boolean }) => Promise<T | undefined>,
+  write: (tx: Tx, sent: { held: ClaudeSealedOn[]; problems: string[]; before: ClaudeSealedOn[]; moved: boolean; again: boolean }) => Promise<T | undefined>,
 ): Promise<T> {
   let was = seen;
+  let saved: T | undefined;
   for (let tries = 0; tries < 5; tries++) {
     const [held, problems] = await relay(out, secret, seals, endpoint, was.on, what);
-    if (held.length === 0) throw none(problems);
+    if (held.length === 0) {
+      if (saved !== undefined) return saved;
+      throw none(problems);
+    }
     const { wrote, now } = await within(out, async (tx) => {
       const now = await look(tx);
-      return { now, wrote: await write(tx, { held, problems, before: was.on, moved: now.version !== was.version }) };
+      const moved = now.version !== was.version;
+      if (saved !== undefined && !moved && held.length === was.on.length) return { now, wrote: saved };
+      const wrote = await write(tx, { held, problems, before: was.on, moved, again: saved !== undefined });
+      return { wrote, now: wrote !== undefined && was.version === undefined ? await look(tx) : now };
     });
-    if (wrote !== undefined) return wrote;
+    if (wrote !== undefined && was.version !== undefined) return wrote;
+    saved = wrote ?? saved;
     was = now;
   }
   throw new ToolError("failed", "This kept changing while it was saved.", "Save it again.");
