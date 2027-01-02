@@ -1,6 +1,7 @@
 // What the watch's parts share (./watch.ts, ./scheduled.ts): one pass of a repo's watch, and the fix orders it opens
 // for the project's lead through the orders area's `intake` (the hub's `host.openOrder`), which opens an order once
 // per request and wakes the lead with it, in the caller's transaction.
+import type { CheckRun } from "fleetd/hub/train/checks";
 import type { ProjectRef } from "fleetd/contracts";
 import { isoMs } from "fleetd/hub/store/time";
 import { short } from "fleetd/hub/train/rules";
@@ -36,34 +37,19 @@ export async function openOrder(tx: Tx, clock: Clock, projectRef: ProjectRef, te
   return (await intake(tx, clock, { projectRef, text, clientRequestId: requestId, channel: "train", by: TRAIN_BY })).workstreamId;
 }
 
-export async function attachFailures(p: Pass, tx: Tx, sha: string, jobs: string[], now: number, commitMs = now): Promise<string[]> {
+/** Attach a later merge's failure once per commit, even if the order still has a PR on the train. */
+export async function attachFailure(p: Pass, tx: Tx, sha: string, check: CheckRun, now: number, commitMs: number): Promise<boolean> {
   const { repo, deps, service } = p;
-  const attached = await tx<{ check_name: string; workstream_id: string }[]>`
-    select check_name, workstream_id from train_fix_orders where repo = ${repo} and sha = ${sha}`;
-  const existing = new Map(attached.map(row => [row.check_name, row.workstream_id]));
-  const groups = new Map<string, { projectRef: ProjectRef; checks: string[] }>();
-  const unowned: string[] = [];
-  for (const job of new Set(jobs)) {
-    const id = existing.get(job) ?? (await fixOrder(tx, repo, job))?.order;
-    if (id && !groups.has(id)) {
-      const order = await deps.host.workstream(tx, id);
-      if (order?.open) groups.set(id, { projectRef: order.projectRef, checks: [] });
-    }
-    if (existing.has(job)) continue;
-    const group = id && groups.get(id);
-    if (group) group.checks.push(job);
-    else unowned.push(job);
+  const fix = await fixOrder(tx, repo, check.name);
+  const order = fix && await deps.host.workstream(tx, fix.order);
+  if (!order?.open) return false;
+  const known = await tx`select 1 from train_fix_orders where repo = ${repo} and sha = ${sha} and workstream_id = ${order.workstreamId} limit 1`;
+  await putFixOrder(tx, repo, check.name, sha, order.workstreamId, now, commitMs);
+  if (!known.length) {
+    const line = `${order.workstreamId}: ${check.name} failed again on ${repo}@${short(sha)}. ${check.html_url ?? ""}`.trimEnd();
+    await wake(tx, service.clock, order.projectRef, line, order);
   }
-  for (const [workstreamId, { projectRef, checks }] of groups) {
-    if (groups.size === 1) checks.push(...unowned);
-    for (const check of checks) await putFixOrder(tx, repo, check, sha, workstreamId, now, commitMs);
-    if (!checks.length || attached.some(row => row.workstream_id === workstreamId)) continue;
-    const [motion] = await orderMotion(tx, projectRef, [workstreamId], isoMs(now));
-    if (motion?.busy) continue;
-    const line = `${checks.join(", ")} failed again on ${repo}@${short(sha)}. Nothing is running in ${workstreamId}. Resume the fix there if still needed.`;
-    await wake(tx, service.clock, projectRef, line, { workstreamId });
-  }
-  return groups.size === 1 ? [] : unowned;
+  return true;
 }
 
 /**

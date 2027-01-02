@@ -1,7 +1,7 @@
 // Scheduled runs on the base (the hub's hub/train/scheduled.ts). A workflow a schedule starts checks what pull
 // requests don't, long after their merge. When the newest finished scheduled run of a workflow on the base failed, a
 // fix order opens for the project's lead: it names the failed jobs, the run's link and the commits since that
-// workflow's last green scheduled run. One failure opens one order; only a run that finished in the last day counts.
+// workflow's last green scheduled run. Each red night until the next green wakes that order's lead once.
 //
 // What the hub keeps in memory, and where it is here: when each repo's runs were last read (`scheduledReads`) and the
 // runs dealt with (`scheduledSeen`) are the repo's `train_main_ci` row and `train_scheduled_seen` rows. Besides the
@@ -19,7 +19,8 @@ import { supported } from "../github/unsupported.ts";
 import { LeaseLost } from "./lease.ts";
 import * as ci from "./main_ci.ts";
 import { warnHourly } from "./warn.ts";
-import { attachFailures, openOrder, type Pass } from "./fix_orders.ts";
+import { openOrder, type Pass } from "./fix_orders.ts";
+import { wake } from "./wake.ts";
 
 const SCHEDULED_EVERY_MS = 10 * 60_000;
 const SCHEDULED_RECENT_MS = 24 * 60 * 60_000;
@@ -118,12 +119,25 @@ async function scheduledFixOrder(p: Pass, projectRef: ProjectRef, base: string, 
   const { service, team, repo } = p;
   const now = service.clock.now();
   const sha = run.head_sha.toLowerCase();
-  jobs = await p.write(async (tx) => {
-    const remaining = await attachFailures(p, tx, sha, jobs, now);
-    if (!remaining.length) await markSeen(tx, repo, run.id, now);
-    return remaining;
+  // Shards can change between nights and two nights can test the same commit. Track the workflow and
+  // run separately from push checks. A green run ends the failure even if its order is still open.
+  const workflow = `scheduled:${run.workflow_id}:`;
+  const check = `${workflow}${run.id}`;
+  const passed = green?.updated_at && parseMs(green.updated_at);
+  const joined = await p.write(async (tx) => {
+    const [last] = await tx<{ workstream_id: string; at_ms: string }[]>`
+      select workstream_id, at_ms from train_fix_orders where repo = ${repo} and starts_with(check_name, ${workflow})
+      order by at_ms desc limit 1`;
+    if (!last || (passed && passed > Number(last.at_ms))) return false;
+    const order = await p.deps.host.workstream(tx, last.workstream_id);
+    if (!order?.open) return false;
+    const line = `${order.workstreamId}: ${run.name ?? "Scheduled run"} failed again on ${repo}@${short(sha)} in ${jobs.join(", ")}. ${run.html_url}`;
+    await wake(tx, service.clock, order.projectRef, line, order);
+    await ci.putFixOrder(tx, repo, check, sha, order.workstreamId, now);
+    await markSeen(tx, repo, run.id, now);
+    return true;
   });
-  if (!jobs.length) return;
+  if (joined) return;
   let commits: { commits: [string, string][]; total: number } | undefined;
   if (green && green.head_sha.toLowerCase() !== run.head_sha.toLowerCase()) {
     try {
@@ -135,7 +149,7 @@ async function scheduledFixOrder(p: Pass, projectRef: ProjectRef, base: string, 
   try {
     const order = await p.write(async (tx) => {
       const id = await openOrder(tx, service.clock, projectRef, scheduledOrderText(base, run, jobs, green, commits, hostOf(repo).name), `train-scheduled:${repo}:${run.id}`);
-      for (const job of jobs) await ci.putFixOrder(tx, repo, job, sha, id, now);
+      await ci.putFixOrder(tx, repo, check, sha, id, now);
       await markSeen(tx, repo, run.id, now);
       return id;
     });
