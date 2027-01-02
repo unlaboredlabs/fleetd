@@ -8,6 +8,7 @@ import { Tree } from "../src/managed/hands/tree.ts";
 import { FakeKeeper, link } from "./fake-managed.ts";
 import { waitFor } from "./helpers.ts";
 import { alike, OK, setup, useCgroup } from "./managed_hands_kit.ts";
+import { checkout, reinstall, silentGit } from "./managed_hands_slow_kit.ts";
 
 const cgroup = useCgroup();
 
@@ -97,45 +98,7 @@ PY`);
   }, 30_000);
 });
 
-const fill = (folder: string, files: number, text: string) => `python3 - <<'PY'
-import os
-for i in range(${files}):
-    d = '${folder}/d%d' % (i // 100)
-    if i % 100 == 0: os.makedirs(d, exist_ok=True)
-    with open(d + '/f%d' % i, 'w') as f: f.write('${text}%d\\n' % i)
-PY`;
-
 describe.skipIf(!cgroup)("a command's end on a slow disk", () => {
-  /** A checkout with its packages installed and still waiting for their first batch, so files can change unseen. */
-  async function checkout(source: number, rules = "node_modules/\nvendor/\n") {
-    const watch = Notices.prototype.watch;
-    using watches = spyOn(Notices.prototype, "watch").mockImplementation(function (this: Notices, ...args) {
-      this.fuse.add(a?.work ?? args[0]);
-      return watch.apply(this, args);
-    });
-    let a: Awaited<ReturnType<typeof setup>> | undefined;
-    a = await setup();
-    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
-    a.join();
-    a.begin("install", `set -e\ngit init -q\nprintf '${rules}' > .gitignore\n${fill("src", source, "s")}\n${fill("node_modules", 2_000, "old")}`);
-    await a.end("install", 60_000);
-    return a;
-  }
-  const reinstall = `set -e\nrm -rf node_modules\n${fill("node_modules", 2_000, "new")}\necho edited > src/d0/f7\necho lock > package-lock.json`;
-
-  /** Every question to Git (or only one kind) that begins once `file` is there stays without an answer, as on a disk that
-   * doesn't read. */
-  function silentGit(file: string, only = "/usr/bin/git") {
-    const real = Bun.spawn;
-    const asked: string[][] = [];
-    const spy = spyOn(Bun, "spawn").mockImplementation(((cmd: string[], options: object) => {
-      if (!Array.isArray(cmd) || !cmd.includes("/usr/bin/git") || !cmd.includes(only) || !existsSync(file)) return real(cmd, options);
-      asked.push(cmd);
-      return real(["/bin/sleep", "60"], options);
-    }) as typeof Bun.spawn);
-    return { asked, [Symbol.dispose]: () => spy.mockRestore() };
-  }
-
   test("Git that doesn't answer holds a result for five seconds in all, with every change to source in it", async () => {
     const a = await checkout(40_000);
     {
@@ -219,74 +182,6 @@ ln node_modules/sub/one node_modules/sub/two`);
     expect(a.has("node_modules/sub/one")).toBe("updated\n");
     expect(a.has("node_modules/sub/new")).toBe("new\n");
   }, 60_000);
-
-  test("a look in the background that waits for Git holds the result for no longer than five seconds more", async () => {
-    const a = await checkout(100);
-    using git = silentGit(a.file("../silent"));
-    a.begin("again", `touch ../silent\n${reinstall}\nsleep 1`);
-    await a.end("again", 60_000);
-    const { waiting, looking } = a.op("again").end!.timing!;
-    expect(git.asked.length).toBe(2);
-    expect(waiting).toBeGreaterThan(2_000);
-    expect(waiting + looking).toBeLessThan(13_000);
-    expect(a.has("src/d0/f7")).toBe("edited\n");
-  }, 70_000);
-
-  /** Every question to Git that begins once `file` is there is answered only after 5.5 s. */
-  function slowGit(file: string) {
-    const real = Bun.spawn;
-    return spyOn(Bun, "spawn").mockImplementation(((cmd: string[], options: object) =>
-      Array.isArray(cmd) && cmd.includes("/usr/bin/git") && existsSync(file) ? real(["/bin/sh", "-c", 'sleep 5.5; exec "$@"', "--", ...cmd], options) : real(cmd, options)
-    ) as typeof Bun.spawn);
-  }
-
-  /** A small checkout with a limit of 40,000 bytes and 100 things. */
-  async function small(init: string) {
-    const a = await setup({ workMost: { bytes: 40_000, things: 100 }, returnBytes: Infinity });
-    a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
-    a.join();
-    a.begin("init", `set -e; git init -q --template=; printf 'build/\\nout/\\n' > .gitignore; mkdir -p src out; ${init}`);
-    await a.end("init", 30_000);
-    return a;
-  }
-
-  test.each([
-    ["an edit larger than the new output", "truncate -s 30000 src/data", "truncate -s 30000 src/data; truncate -s 20000 out/new", ["out"]],
-    ["an edit that grows", "truncate -s 30000 src/data; truncate -s 9000 out/old", "truncate -s 32000 src/data", ["out"]],
-    ["output that grows in place", "echo small > out/app", "truncate -s 80000 out/app", ["out"]],
-    ["many links", "echo old > src/data", `python3 -c "import os; [os.symlink('../src/data', f'out/{i}') for i in range(100)]"`, ["out"]],
-    ["many folders", "echo old > src/data", `python3 -c "import os; [os.makedirs(f'out/new/{i}') for i in range(100)]"`, ["out"]],
-    ["more in a folder that stayed", "mkdir -p build/sub; truncate -s 50000 build/old", "truncate -s 60000 build/sub/more; truncate -s 55000 out/new", ["build", "out"]],
-  ])("waits for Git longer than five seconds to say what stays of a folder over its limit, and every edit goes: %s", async (_, init, build, stays) => {
-    const a = await small(`${init}; git add src`);
-    using git = slowGit(a.file("../slow"));
-    a.begin("build", `touch ../slow; echo edited > src/data; ${build}; echo hi > marker`);
-    await a.end("build", 50_000);
-    const { end } = a.op("build");
-    expect([...end!.stays ?? []].sort()).toEqual(stays.map(a.file));
-    expect(end!.timing!.git).toBeGreaterThan(5_400);
-    expect(a.has("src/data")).toStartWith("edited\n");
-    expect(a.has("marker")).toBe("hi\n");
-    expect([...a.record.files.keys()].filter((path) => stays.some((dir) => path.startsWith(a.file(dir) + "/")))).toEqual([]);
-  }, 60_000);
-
-  test("keeps what stayed and every pending change for the next look when Git never says what stays of a folder over its limit", async () => {
-    const a = await small("mkdir build; truncate -s 50000 build/old; echo old > src/data; git add src");
-    expect(a.op("init").end!.stays).toEqual([a.file("build")]);
-    {
-      using git = silentGit(a.file("../silent"));
-      a.begin("build", "touch ../silent; echo edited > src/data; truncate -s 60000 build/old; truncate -s 55000 out/new");
-      expect(await a.end("build", 50_000)).toEqual({ ...OK, left: "size" });
-      expect(git.asked.length).toBeGreaterThan(0);
-      expect(a.op("build").end!.stays).toEqual([a.file("build")]);
-      for (const path of ["build/old", "out/new"]) expect(a.record.files.has(a.file(path))).toBe(false);
-    }
-    a.begin("after", "true");
-    // A look in the background can still be waiting for its last question.
-    await a.end("after", 40_000);
-    expect([...a.op("after").end!.stays!].sort()).toEqual([a.file("build"), a.file("out")]);
-    expect(a.has("src/data")).toBe("edited\n");
-  }, 90_000);
 
   test("checks every file once, so a slow disk holds the result for one check and not two", async () => {
     const a = await checkout(1_000);

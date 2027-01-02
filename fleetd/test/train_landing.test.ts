@@ -2,7 +2,7 @@ import { test } from "bun:test";
 import assert from "node:assert/strict";
 import { Model } from "./property/train_model.ts";
 import { git, REPO } from "./train_kit.ts";
-import { checkResult, landingCases, pullRequestRules, type Landing, type Setup } from "./train_cases.ts";
+import { checkResult, landingCases, landingRestarts, pullRequestRules, type Landing, type Setup } from "./train_cases.ts";
 
 async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
   const m = new Model({ mode: "test_first", upToDate: true, prs: [] }, []);
@@ -69,4 +69,5 @@ async function pullRequests({ crash, noCi }: Setup): Promise<Landing> {
 }
 
 landingCases(test, pullRequests, pullRequestRules);
+landingRestarts(test, pullRequests, pullRequestRules);
 // Register the hub's direct adapter here once its train supports changes without a pull request.

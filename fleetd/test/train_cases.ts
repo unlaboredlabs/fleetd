@@ -34,7 +34,9 @@ export const pullRequestRules = { groups: true, skipped: "merged" } as const;
 type Make = (setup: Setup) => Promise<Landing>;
 type Register = (name: string, run: () => Promise<void>, timeout: number) => void;
 
-export function landingCases(test: Register, make: Make, rules: { groups: boolean; skipped: "merged" | "ci_failed" }) {
+type Rules = { groups: boolean; skipped: "merged" | "ci_failed" };
+
+function landings(make: Make, rules: Rules) {
   const withRepo = async (setup: Setup, body: (w: Landing, start: string) => Promise<void>) => {
     const w = await make(setup);
     try {
@@ -45,7 +47,6 @@ export function landingCases(test: Register, make: Make, rules: { groups: boolea
   };
 
   const a = { a: "one\n" };
-  const b = { b: "two\n" };
   // One record per submission in writer order, and exactly the corresponding commits on main.
   async function end(w: Landing, start: string, changes: Change[], states: ChangeState[], files: Files, outside?: string) {
     assert.deepEqual(changes.map((c) => c.state), states);
@@ -73,6 +74,12 @@ export function landingCases(test: Register, make: Make, rules: { groups: boolea
     await w.submit(a);
     await end(w, start, await w.run(), ["merged"], a);
   };
+  return { withRepo, a, end, clean };
+}
+
+export function landingCases(test: Register, make: Make, rules: Rules) {
+  const { withRepo, a, end, clean } = landings(make, rules);
+  const b = { b: "two\n" };
   const scenario = (name: string, body: Parameters<typeof withRepo>[1], setup: Setup = {}) =>
     test(name, () => withRepo(setup, body), 60_000);
 
@@ -140,7 +147,11 @@ export function landingCases(test: Register, make: Make, rules: { groups: boolea
     await w.submit(files);
     await end(w, start, await w.run(), [rules.skipped], rules.skipped === "merged" ? files : {});
   });
+}
 
+/** As the cases above, apart from them: it takes as long as all of those together. */
+export function landingRestarts(test: Register, make: Make, rules: Rules) {
+  const { withRepo, clean } = landings(make, rules);
   test("a restart at each step, before and after each host write, still lands the reviewed change once", async () => {
     const points: string[] = [];
     await withRepo({}, async (w, start) => {
