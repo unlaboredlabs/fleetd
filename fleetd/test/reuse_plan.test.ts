@@ -227,6 +227,20 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
   }
 });
 
+test("main asks again when GitHub turns it away for asking too much, and keeps no pass when it does so to the end", async () => {
+  const now = tree({ a: "1" });
+  const { api } = github([{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: Store.empty() }]);
+  const kept = async (status: number, times: number) => {
+    const store = Store.empty();
+    store.add(result("a.test.ts", now, ["a"]), 1);
+    let asked = 0;
+    const busy: Api = async (path) => (path.endsWith("/1/zip") && asked++ < times ? new Response("", { status }) : api(path));
+    return [(await keep(store, busy, 10, [1], [0, 0, 0])).holds("a.test.ts", "s", now), asked];
+  };
+  using _ = spyOn(console, "log").mockImplementation(() => {});
+  expect(await Promise.all([kept(429, 3), kept(403, 3), kept(429, 4), kept(502, 1)])).toEqual([[true, 4], [true, 4], [false, 4], [false, 1]]);
+});
+
 test("main keeps no pass of a test that failed with nothing to show what on, and keeps the others'", async () => {
   const now = tree({ a: "1" });
   const [store, part] = [Store.empty(), Store.empty()];
