@@ -850,11 +850,13 @@ test("a newly watched FUSE parent collects child names before a background walk 
   const h = await standalone();
   cleanups.push(h.close);
   h.notices.fuse.add(h.work);
-  let now = Date.now();
-  using clock = spyOn(Date, "now").mockImplementation(() => now);
   const child = h.file("parent/d");
   mkdirSync(child, { recursive: true });
   writeFileSync(h.file("other"), "quiet");
+  // Capture the clock after creating `other` so a busy runner cannot give it a kernel ctime past `now` and leave
+  // `now + 210` short of QUIET_MS (200 ms).
+  let now = Math.max(Date.now(), Math.ceil(lstatSync(h.file("other")).ctimeMs));
+  using clock = spyOn(Date, "now").mockImplementation(() => now);
   using stat = spyOn(h.tree, "stat");
   using list = spyOn(h.tree, "names");
   await h.files.look(false);

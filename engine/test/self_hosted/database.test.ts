@@ -144,7 +144,9 @@ test("a second start is refused, a killed fleetd's Postgres is replaced, and no 
   expect(readFileSync(lock, "utf8")).toBe(old);
   db = await start(dir);
   expect(await kept()).toBeGreaterThanOrEqual(before + more);
+  const stopped = server(dir);
   await db.stop();
+  await gone(stopped);
   // A start cut short before Postgres wrote its number.
   writeFileSync(lock, "");
   db = await start(dir);

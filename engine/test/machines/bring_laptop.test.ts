@@ -26,6 +26,10 @@ async function onLaptop(busy = 1, launching: () => Promise<void> = async () => {
     return call.op === "stop" && call.removeWorktree && busy-- > 0 ? { err: { code: "invalid", message: "a command is still using its home" } }
       : call.op === "project_remove" || call.op === "stop" ? { kind: "done" } : undefined;
   });
+  await waitUntil(() => laptop.calls.some((call) => call.op === "subscribe"), "laptop to be let in");
+  laptop.say(1, { type: "snapshot", projects: [], sessions: [] });
+  laptop.say(2, { type: "caught_up" });
+  await waitUntil(async () => (await db.admin`select 1 from machine_links where team_id = ${t.id} and machine_id = 'laptop' and live_link = link_id and caught_up is not null`).length === 1, "laptop to catch up");
   for (const id of ["p1", "p2"]) await made.runOn(id, "laptop");
   await leadGone(t, "laptop");
   let next = "";

@@ -20,7 +20,7 @@ export interface Transport {
 }
 
 type Waiter =
-  | { kind: "broker"; resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }
+  | { kind: "broker"; session?: string; method: string; resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void }
   | { kind: "proxy"; theirs: unknown }
   | { kind: "attach"; target: string; resolve: (v: Record<string, unknown>) => void; reject: (e: Error) => void };
 
@@ -103,6 +103,15 @@ export class Cdp {
 
   private event(e: Event): void {
     for (const fn of this.listeners) fn(e);
+    if (e.method === "Target.detachedFromTarget" && typeof e.params.sessionId === "string") {
+      const sid = e.params.sessionId;
+      for (const [id, w] of this.waiting) {
+        if (w.kind === "broker" && w.session === sid) {
+          this.waiting.delete(id);
+          w.reject(new PageClosed(w.method));
+        }
+      }
+    }
     const session = e.sessionId ?? (e.params.sessionId as string | undefined);
     if (session !== undefined && this.ownSessions.has(session)) return;
     if (e.method === "Target.attachedToTarget") {
@@ -217,7 +226,7 @@ export class Cdp {
           },
           (e) => {
             clearTimeout(timer);
-            reject(new Error(`${method}: ${e.message}`));
+            reject(e instanceof PageClosed ? e : new Error(`${method}: ${e.message}`));
           },
         ),
       );
@@ -228,7 +237,7 @@ export class Cdp {
   call(session: string | undefined, method: string, params: Record<string, unknown> = {}): Promise<Record<string, unknown>> {
     if (this.closed) return Promise.reject(new Error("the browser closed"));
     const id = this.next++;
-    const answer = this.wait(id, method, (resolve, reject) => ({ kind: "broker", resolve, reject }));
+    const answer = this.wait(id, method, (resolve, reject) => ({ kind: "broker", ...(session ? { session } : {}), method, resolve, reject }));
     if (!this.transport.send(JSON.stringify({ id, method, params, ...(session ? { sessionId: session } : {}) }))) {
       this.waiting.delete(id);
       return Promise.reject(new Error("the browser closed"));
@@ -287,6 +296,13 @@ const toMessage = (e: Event): Message => ({ method: e.method, params: e.params, 
 export class NoAnswer extends Error {
   constructor(what: string) {
     super(`${what}: no answer in time`);
+  }
+}
+
+/** A page's DevTools session detached before it answered a command. */
+export class PageClosed extends Error {
+  constructor(what: string) {
+    super(`${what}: the page closed`);
   }
 }
 

@@ -33,6 +33,8 @@ function setup() {
   const dir = realpathSync(home.dir);
   const work = join(dir, "work");
   mkdirSync(work);
+  // Avoid `sync -f` calling syncfs(2) on the whole shared filesystem under CI load; fsync only the named path.
+  writeFileSync(join(dir, "sync"), '#!/bin/sh\n[ "$1" = "-f" ] && shift\nexec /bin/sync "$@"\n', { mode: 0o755 });
   writeFileSync(join(dir, "kept.environment"), `XDG_CONFIG_HOME=${join(dir, "config")}\n`);
   const own = join(cgroup!.dir, `computer-${++computers}`);
   const helper = new Leaf(own, "helper");
@@ -347,7 +349,7 @@ describe.skipIf(!cgroup)("the process that holds the place on a computer", () =>
     writeFileSync(join(at.dir, "sync"), `#!/bin/sh
 touch "${syncing}"
 while [ ! -e "${go}" ]; do sleep 0.02; done
-${when === "sync failed" ? "exit 1" : 'exec /bin/sync "$@"'}
+${when === "sync failed" ? "exit 1" : '[ "$1" = "-f" ] && shift\nexec /bin/sync "$@"'}
 `, { mode: 0o755 });
     const { line } = await at.call();
     const socket = await at.dial(line);

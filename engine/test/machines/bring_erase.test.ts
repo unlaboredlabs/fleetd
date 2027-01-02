@@ -122,6 +122,79 @@ for (const left of [true, false]) {
   });
 }
 
+test("an erased bot's other computer that reconnects without catching up, or disconnects again before catching up, keeps its leave job waiting and never brings the bot back", async () => {
+  const { t, remove, runOn, person } = await withAdded();
+  await added(t, "p2", "Payroll", join(dir, t.name, "devbox", "p2"));
+  await asTeam(db, t.id, (tx) => tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', 'p2', 'data', 'devbox', 'x1', null)`);
+  await computer(t, "devbox", [...ALL, CAP_PROJECT_ERASE, CAP_PROJECT_SETTINGS], (call) => (call.op === "project_remove" ? { kind: "done" } : undefined));
+  expect((await remove()).refused).toBeUndefined();
+  const laptop = await computer(t, "laptop");
+  for (const id of ["p1", "p2"]) await runOn(id, "laptop");
+  const folders = await db.admin<{ id: string; at: string }[]>`select node_project_id as id, min(workspace_root) as at from project_checkouts where team_id = ${t.id} and run_machine_id = 'laptop' group by 1 order by 1`;
+  expect(folders.map((f) => f.id)).toEqual(["p1", "p2", "x1", "x2"]);
+  laptop.node.ws.close();
+  await laptop.node.closed;
+
+  await person.call("project_remove", { machineId: "hosted", projectId: "p1", removeWorktrees: true, removeFolder: true });
+  const bots = async () => (await db.admin<{ project_id: string }[]>`select project_id from projects where team_id = ${t.id} order by 1`).map((r) => r.project_id);
+  const leaveJobs = () => db.admin<{ claim: string | null; started_at: unknown; error_kind: string | null; waiting: boolean }[]>`
+    select claim, started_at, error_kind, leased_until > now() as waiting from jobs where team_id = ${t.id} and kind = 'projects.leave'`;
+  await waitUntil(async () => (await bots()).join() === "p2,x1", "the bot to go", { between: () => round(t) });
+  await waitUntil(async () => (await leaveJobs()).every((j) => j.error_kind !== null) && (await leaveJobs()).length === 2, "laptop to be tried", { between: () => round(t) });
+
+  const runWaiting = async () => {
+    await db.admin`update jobs set leased_until = null where team_id = ${t.id} and kind = 'projects.leave' and started_at is null`;
+    await round(t);
+  };
+  const retryAndWait = async (what: string) => {
+    await db.admin`update jobs set leased_until = null where team_id = ${t.id} and kind = 'projects.leave' and started_at is null`;
+    await waitUntil(
+      async () => {
+        const rows = await leaveJobs();
+        return rows.length === 2 && rows.every((j) => j.claim === null && j.started_at === null && j.waiting === true);
+      },
+      what,
+      { between: () => round(t) },
+    );
+  };
+
+  // Reconnects but never sends snapshot / caught_up: jobs must neither run project_remove nor stay held, and must schedule their retry.
+  const told: SessionCall[] = [];
+  const stuck = await computer(t, "laptop", ALL, (call) => (call.op === "project_remove" ? (told.push(call), { kind: "done" }) : undefined), laptop.node.key);
+  await waitUntil(() => stuck.calls.some((call) => call.op === "subscribe"), "stuck laptop to be let in");
+  await retryAndWait("leave jobs to wait while laptop has not caught up");
+  expect(told).toEqual([]);
+  expect(await leaveJobs()).toEqual([
+    { claim: null, started_at: null, error_kind: "waiting", waiting: true },
+    { claim: null, started_at: null, error_kind: "waiting", waiting: true },
+  ]);
+
+  // Goes away again before catching up: still waiting with retry, nothing removed or brought back.
+  stuck.node.ws.close();
+  await stuck.node.closed;
+  await waitUntil(
+    async () => (await db.admin`select 1 from machine_links where team_id = ${t.id} and machine_id = 'laptop' and connection_id is not null`).length === 0,
+    "stuck laptop to unlink",
+  );
+  await retryAndWait("leave jobs to wait after laptop disconnects again");
+  expect(told).toEqual([]);
+  expect(await leaveJobs()).toEqual([
+    { claim: null, started_at: null, error_kind: "waiting", waiting: true },
+    { claim: null, started_at: null, error_kind: "waiting", waiting: true },
+  ]);
+
+  // Reconnects again; a round runs BEFORE its stale snapshot arrives, then snapshot + caught_up arrive: erased bots must not come back.
+  const back = await computer(t, "laptop", ALL, (call) => (call.op === "project_remove" ? (told.push(call), { kind: "done" }) : undefined), laptop.node.key);
+  await waitUntil(() => back.calls.some((call) => call.op === "subscribe"), "laptop to be let in again");
+  await retryAndWait("leave jobs to wait before stale snapshot arrives");
+  expect(told).toEqual([]);
+  back.say(1, { type: "snapshot", projects: folders.map((f) => ({ projectId: f.id, title: f.id, workspaceRoot: f.at, updatedAt: "2026-12-28T12:00:00.000Z" })), sessions: [] });
+  back.say(2, { type: "caught_up" });
+  await waitUntil(async () => (await leaveJobs()).length === 0 && told.length === 2, "laptop to be told after catching up", { between: runWaiting });
+  expect(told.map((c) => (c as { projectId: string }).projectId).sort()).toEqual(["p1", "x2"]);
+  expect(await bots()).toEqual(["p2", "x1"]);
+});
+
 /** How a delete of the bot goes wrong on its computer: at which folder, whether that is gone there by then, and what comes instead of the answer. */
 const WRONG = {
   "a later repo can't be taken out": { at: "x2", took: false, link: true },
