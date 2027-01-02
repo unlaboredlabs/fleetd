@@ -447,6 +447,24 @@ for (const spec of SECRETS) {
     expect([held(devbox), held(second)]).toEqual([holds(2), holds(2)]);
   });
 
+  test(`${spec.name}: a machine that links on a fresh home during a save holds what was saved`, async () => {
+    const { t, devbox, second, save, held } = await start("fresh-home");
+    await save(1, [devbox, second]);
+    await delivered(t);
+    // `devbox` has the second save, the row not yet, when it starts on a fresh home. Only its link asks for a pass.
+    second.afterKept = async (sent) => {
+      if (sent !== value(2)) return;
+      second.afterKept = undefined;
+      await devbox.unlink();
+      devbox.holds.clear();
+      await devbox.link(0);
+      await Bun.sleep(100);
+    };
+    await save(2, [devbox, second]);
+    await delivered(t);
+    expect([held(devbox), held(second)]).toEqual([holds(2), holds(2)]);
+  });
+
   test(`${spec.name}: of two saves at once, every machine holds the one in the row`, async () => {
     const { t, devbox, second, save, held } = await start("two-saves");
     await save(1, [devbox, second]);
@@ -495,13 +513,39 @@ for (const spec of SECRETS) {
       };
       const pass = older();
       await asked.promise;
-      // Sealing it is slow, so the save doesn't wait for that.
-      await save(2, [second]);
+      const saving = save(2, [second]);
+      await through(saving);
       devbox.onReseal = undefined;
       sealed.resolve();
+      await saving;
       await pass;
       await delivered(t);
       expect(held(second)).toEqual(holds(2));
+    });
+
+    test(`${spec.name}: one sealed during a save isn't sent once the value before it is saved again`, async () => {
+      const { t, devbox, second, save, older, held } = await start("save-revert");
+      await save(1, [devbox, second]);
+      await delivered(t);
+      // `devbox` has the second save, the row not yet, as a pass for `second` begins. The first value is saved again
+      // before the pass sends what it had sealed.
+      let pass: Promise<void> | undefined;
+      const sealed = Promise.withResolvers<void>();
+      devbox.onReseal = () => sealed.promise;
+      devbox.afterKept = async () => {
+        devbox.afterKept = undefined;
+        await through((pass = older()));
+      };
+      await save(2, [devbox, second]);
+      expect(pass).toBeDefined();
+      const again = save(1, [devbox, second]);
+      await through(again);
+      devbox.onReseal = undefined;
+      sealed.resolve();
+      await again;
+      await pass;
+      await delivered(t);
+      expect([held(devbox), held(second)]).toEqual([holds(1), holds(1)]);
     });
 
     test(`${spec.name}: one sealed from a save not in the row yet doesn't stay`, async () => {

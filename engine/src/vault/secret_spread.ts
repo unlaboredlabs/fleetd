@@ -295,41 +295,41 @@ async function bring(o: On, h: Held, m: string): Promise<void> {
     console.info(`secrets: ${h.what} reached ${where(m)}`);
     return;
   }
-  const { to, from } = await within(o, async (tx) => ({ to: await machineBoxKey(tx, m), from: await holders(tx, h, m) }));
-  if (!to) throw new Error(`${where(m)} gave no key to seal it to`);
-  const problems: string[] = [];
-  for (const holder of from) {
-    let sealed: unknown;
-    try {
-      sealed = (await sessionCall(o, holder, h.reseal(to))).sealed;
-    } catch (e) {
-      problems.push(`${where(holder)}: ${failure(e)}`);
-      continue;
-    }
-    if (typeof sealed !== "string") {
-      problems.push(`${where(holder)} holds it no more`);
-      continue;
-    }
-    const send = async () => {
-      if (h.row) {
-        // Saved again since this pass read it: a new pass brings that.
-        const row = await within(o, h.row.now);
-        if (!row || want({ on: row.sealedOn }) !== fingerprint || row.endpoint !== h.row.endpoint) return "again";
+  const move = async (): Promise<void | "again" | "gone"> => {
+    const row = h.row && (await within(o, h.row.now));
+    if (h.row && !row) return "gone";
+    // Saved again since this pass read it: a new pass brings that.
+    if (row && (want({ on: row.sealedOn }) !== fingerprint || row.endpoint !== h.row!.endpoint)) return "again";
+    const now = { ...h, on: row?.sealedOn ?? h.on };
+    const { to, from } = await within(o, async (tx) => ({ to: await machineBoxKey(tx, m), from: await holders(tx, now, m) }));
+    if (!to) throw new Error(`${where(m)} gave no key to seal it to`);
+    const problems: string[] = [];
+    for (const holder of from) {
+      let sealed: unknown;
+      try {
+        sealed = (await sessionCall(o, holder, h.reseal(to))).sealed;
+      } catch (e) {
+        problems.push(`${where(holder)}: ${failure(e)}`);
+        continue;
+      }
+      if (typeof sealed !== "string") {
+        problems.push(`${where(holder)} holds it no more`);
+        continue;
       }
       const got = (await sessionCall(o, m, h.put(sealed))).fingerprint;
       if (got !== fingerprint) throw new Error(`${where(m)} kept another value than ${where(holder)} sealed`);
-      const now = await within(o, (tx) => h.record(tx, m, fingerprint));
-      if (now !== "gone" || !h.forget) return now;
-      await sessionCall(o, m, h.forget.call);
-      return await within(o, (tx) => h.forget!.done(tx, m));
-    };
-    const now = await (h.row ? alone(o, h.row.name, send) : send());
-    if (now === "again") return void spreadSecrets(o);
-    if (now === "gone") return;
-    console.info(`secrets: ${h.what} reached ${where(m)}, sealed by ${where(holder)}`);
-    return;
-  }
-  throw new Error(problems.length > 0 ? problems.join("; ") : "no machine holding it is online");
+      const state = await within(o, (tx) => h.record(tx, m, fingerprint));
+      if (state === "gone" && h.forget) {
+        await sessionCall(o, m, h.forget.call);
+        return await within(o, (tx) => h.forget!.done(tx, m));
+      }
+      if (!state) console.info(`secrets: ${h.what} reached ${where(m)}, sealed by ${where(holder)}`);
+      return state;
+    }
+    throw new Error(problems.length > 0 ? problems.join("; ") : "no machine holding it is online");
+  };
+  // Sealed in its turn too: a machine asked during a save may hold, and seal, a value the row doesn't say.
+  if ((await (h.row ? alone(o, h.row.name, move) : move())) === "again") void spreadSecrets(o, m);
 }
 
 /** One pass: each secret brought to the team's machines that lack it, and to `linked` (just linked) again. A coding tool's

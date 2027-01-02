@@ -38,7 +38,8 @@ const TURN_POLL_MS = 100;
 
 /**
  * Runs `work`, which sends one secret (`secret`: its row) to machines, while nothing else sends it, on any instance: a
- * save or a removal from reading the row to writing it, a pass from its last look at the row to recording one machine.
+ * save or a removal from reading the row to writing it, a pass from its last look at the row, through having a machine
+ * seal it, to recording one machine.
  * Two at once could leave a machine with the older value under a row that says the newer. No transaction stays open.
  * With `waitMs` it gives up after that long, having run nothing; without, it waits its turn.
  */
