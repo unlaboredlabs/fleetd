@@ -30,7 +30,7 @@ import type { SteerReceipt } from "fleetd/shared/sessions";
 import type { Clock } from "fleetd/shared/clock";
 import { ToolError } from "fleetd/shared/errors";
 import { jsTake } from "fleetd/hub/chat/rules";
-import { afterCommit, allows, append, type Caller, eventsFirst, isUuid, numberOf, outside, perInstance, requireHuman, requireRole, type Run, type Service, type Tx } from "../area.ts";
+import { addJob, afterCommit, allows, append, type Caller, eventsFirst, isUuid, numberOf, outside, perInstance, requireHuman, requireRole, type Run, type Service, type Tx } from "../area.ts";
 import { deliver } from "../artifacts/attachments.ts";
 import { getOn as browserSession } from "../browser/store.ts";
 import { providerOfModel } from "../tasks/model_provider.ts";
@@ -43,6 +43,7 @@ import { starts } from "../tasks/launch.ts";
 import { checkQueuedWake } from "./wakes.ts";
 import { wakeDue, wakeForMessage } from "../tasks/message_wake.ts";
 import { hasSteer, onSteer as queueSteer, send as queueSend, withdrawSteer as queueWithdraw } from "../tasks/queue/index.ts";
+import { stopSteerWrites } from "../tasks/queue/queue.ts";
 import { steers as taskSteers } from "../tasks/steers.ts";
 import { closedOrder, hold as holdForTask, type Messaged, message as messageTask, takeBack as takeBackFromTask } from "../tasks/tasks.ts";
 import { onSteer } from "./dm.ts";
@@ -425,6 +426,61 @@ async function launched(tx: Tx, clock: Clock, id: string): Promise<void> {
   await tx`update steers set queued_ms = ${clock.now()} where (n = ${leader} or rides_with = ${leader}) and held = 0 and stage = 'queued'`;
 }
 
+const onTheWay = "still on the way when the agent stopped";
+const UNKNOWN_DELIVERY = "Delivery is unknown. The agent stopped without confirming receipt.";
+
+function stoppedLine(s: Steer): string {
+  const to = targetName(s);
+  if (s.deliveredAt) return `${s.id} reached ${to}.`;
+  if (s.stage === "withdrawn") return `${s.id} to ${to} was withdrawn.`;
+  if (s.detail === `${to} was cancelled.`) return `${s.id} never reached ${to}.`;
+  return `${s.id} to ${to}: ${oneLine(s.detail ?? UNKNOWN_DELIVERY, 400)}`;
+}
+
+/** A steer event updates the person's board and a peer's message. A lead needs a line of its own. */
+async function tellStopped(tx: Tx, clock: Clock, steer: Steer): Promise<void> {
+  if (steer.by.kind !== "lead" || !("taskId" in steer.target)) return;
+  const [task] = await tx<{ project: ProjectRef; stopped: boolean }[]>`select t.data -> 'projectRef' as project, w.state = 'stopped' as stopped
+    from tasks t join workstreams w on w.n = ${numberOf("W", steer.workstreamId) ?? null}
+    where t.n = ${numberOf("T", steer.target.taskId) ?? null} and t.state = 'cancelled'`;
+  // A person who stopped the whole project stopped its lead too. Keep this for its next wake.
+  if (task) await wakeLead(tx, clock, task.project, { kind: "line", line: task.stopped ? "quiet" : "event", text: stoppedLine(steer), workstreamId: steer.workstreamId });
+}
+
+/** Stop and the machine's receipts can arrive in either order. Include the ones that answered during the stop. */
+async function cancelled(tx: Tx, clock: Clock, task: Task, pending: string[]): Promise<string | undefined> {
+  // If the follower wrote the cancel, only read the latest receipts for the stop reply.
+  const reporting = task.state === "cancelled";
+  const unsent = reporting ? undefined : await stopSteerWrites(tx, task.workstreamId, task.taskId);
+  const rows = await tx<{ data: Steer; hub_held: boolean; rides_with: string | null }[]>`select data, held = 1 as hub_held, rides_with from steers
+    where workstream_id = ${task.workstreamId} and task_id = ${task.taskId} and (stage = 'queued' or n = any(${tx.array(pending, "int8")})) order by n for update`;
+  const lines: string[] = [];
+  const waiting: string[] = [];
+  for (const { data, hub_held, rides_with } of rows) {
+    let steer = data;
+    if (steer.stage === "queued") {
+      // The node's recovery hold stays visible until its receipt arrives, even after the next run starts.
+      const stillHeld = hub_held || (task.state === "queued" && steer.held);
+      if (unsent && (stillHeld || unsent.has(rides_with ? `S${rides_with}` : steer.id))) {
+        await tx`update steers set held = 0 where n = ${steerN(steer.id)!}`;
+        steer = await drop(tx, clock, steer, `${task.taskId} was cancelled.`);
+      } else {
+        waiting.push(steer.id);
+        if (!reporting) await tx`update steers set queued_ms = ${clock.now()}, data = ${{ ...steer, detail: onTheWay }}::jsonb where n = ${steerN(steer.id)!}`;
+        continue;
+      }
+    }
+    lines.push(stoppedLine(steer));
+    if (!reporting) await tellStopped(tx, clock, steer);
+  }
+  if (waiting.length) {
+    // The first sweep may be three minutes away. Allow for the job clock starting at transaction open.
+    if (!reporting) await addJob(tx, SWEEP_JOB, {}, SWEEP_SECONDS + 1);
+    lines.push(`${waiting.join(", ")} ${waiting.length === 1 ? "was" : "were"} ${onTheWay}. You'll get an update within about a minute.`);
+  }
+  return lines.join(" ") || undefined;
+}
+
 /** Those its node holds for the task's next run (`onReceipt`) too. */
 async function dropHeld(tx: Tx, clock: Clock, task: Task): Promise<void> {
   const dropped = await tx<{ data: Steer }[]>`update steers set held = 0 where task_id = ${task.taskId} and stage = 'queued'
@@ -432,11 +488,12 @@ async function dropHeld(tx: Tx, clock: Clock, task: Task): Promise<void> {
   for (const { data } of dropped) await drop(tx, clock, data, task.state === "failed" ? `${task.taskId} failed to start.` : `${task.taskId} was cancelled.`);
 }
 
-async function drop(tx: Tx, clock: Clock, steer: Steer, detail: string): Promise<void> {
+async function drop(tx: Tx, clock: Clock, steer: Steer, detail: string): Promise<Steer> {
   const done: Steer = { ...steer, stage: "failed", detail };
   delete done.held;
   await put(tx, done);
   await emit(tx, clock, done, "steer.failed");
+  return done;
 }
 
 /** The run it was bound to never went out (the machine was away): it and its riders are held again. */
@@ -518,10 +575,15 @@ export async function onReceipt(tx: Tx, clock: Clock, machineId: string, r: Stee
     const kept: Steer = { ...rest, stage: "queued", held: true };
     await put(tx, kept);
     // A cancel came first: no run comes that would bring it.
-    if (task?.state === "cancelled" && "taskId" in steer.target) await drop(tx, clock, kept, `${steer.target.taskId} was cancelled.`);
+    if (task?.state === "cancelled" && "taskId" in steer.target) {
+      const dropped = await drop(tx, clock, kept, `${steer.target.taskId} was cancelled.`);
+      await tellStopped(tx, clock, dropped);
+    }
     return;
   }
   if (rankOf(r.stage) <= rankOf(steer.stage)) return;
+  // A late failure of the run cannot take back an input already delivered.
+  if (steer.deliveredAt && "taskId" in steer.target && (r.stage === "failed" || r.stage === "expired" || r.stage === "withdrawn")) return;
   // Older linked OpenAI nodes report RunStarted before even a refused prompt. Keep the steer
   // pending until a receipt carries Seen or a reply. Other providers keep their existing contract.
   const unconfirmed = r.stage === "acknowledged" && "taskId" in steer.target && !steer.held && steer.seenAt === undefined;
@@ -548,6 +610,7 @@ export async function onReceipt(tx: Tx, clock: Clock, machineId: string, r: Stee
     }
   }
   delete steer.held;
+  if (steer.detail === onTheWay) delete steer.detail;
   const first = steer.stage === "queued";
   const alreadyObserved = steer.seenAt !== undefined;
   const at = clock.now();
@@ -587,6 +650,7 @@ export async function onReceipt(tx: Tx, clock: Clock, machineId: string, r: Stee
   }
   await put(tx, steer, delivered, acked);
   await emit(tx, clock, steer, eventType(r.stage));
+  if (first) await tellStopped(tx, clock, steer);
 }
 
 function eventType(stage: SteerStage) {
@@ -712,6 +776,16 @@ export async function withdraw(service: Service, team: string, caller: Caller, i
 export async function sweep({ tx, clock, service }: Run): Promise<void> {
   await checkPendingAcks(tx, clock);
   const now = clock.now();
+  // A stopped task cannot start another run. A stale thread, start lease or unverified ACK must not keep it waiting.
+  const stopped = await tx<{ data: Steer }[]>`select data from steers s where stage = 'queued' and queued_ms <= ${now - SWEEP_SECONDS * 1000}
+    and exists (select 1 from tasks t where t.n = substr(s.task_id, 2)::bigint and t.state = 'cancelled') order by n for update`;
+  for (const { data } of stopped) {
+    const done: Steer = { ...data, stage: "failed", detail: UNKNOWN_DELIVERY };
+    delete done.held;
+    await put(tx, done, undefined, undefined, true);
+    await emit(tx, clock, done, "steer.failed");
+    await tellStopped(tx, clock, done);
+  }
   const open = await tx<{ data: Steer; rides_with: string | null }[]>`
     select data, rides_with from steers where stage in ('queued', 'delivered') and held = 0 and pending_ack is null
       and not exists (select 1 from leases where name = 'start:' || steers.task_id and expires_at > now())
@@ -878,7 +952,7 @@ function startContinued(service: Service, tx: Tx, continued: string[]): void {
 export function steerSink(service: Service): void {
   const sinks = executors(service).sinks;
   if (sinks.steer === undefined) sinks.steer = (tx, machineId, receipt) => onReceipt(tx, service.clock, machineId, receipt);
-  Object.assign(taskSteers, { takeHeld, launched, dropHeld, rehold, holdUnrun });
+  Object.assign(taskSteers, { takeHeld, launched, cancelled, dropHeld, rehold, holdUnrun });
   queueSteer(service).authorize = async (tx, thread, wake, steer) => {
     if (wake) await checkQueuedWake(tx, ports(service), thread, wake);
     if (!steer) return;

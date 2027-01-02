@@ -260,15 +260,21 @@ export async function hasSteer(tx: Tx, steer: string): Promise<boolean> {
 const initialExpiryId = (tx: Tx, id: Bun.SQL.Query<unknown>) => tx`md5('tasks.queue_expiry:' || ${id})::uuid`;
 
 function removeWrites(tx: Tx, condition: Bun.SQL.Query<unknown>) {
-  return tx<{ draft_id: string | null; wait: FollowWait | null; client_request_id: string; steer_id: string | null; message: string }[]>`
+  return tx<{ sent_ms: string | null; draft_id: string | null; wait: FollowWait | null; client_request_id: string; steer_id: string | null; message: string }[]>`
     with gone as (
-      delete from queued_writes where ${condition} returning write_id, draft_id, client_request_id, send_schedule -> 'followWait' as wait, steer_id, message
+      delete from queued_writes where ${condition} returning write_id, sent_ms, draft_id, client_request_id, send_schedule -> 'followWait' as wait, steer_id, message
     ), cleared as (
       delete from jobs where job_id = any(array(select ${initialExpiryId(tx, tx`write_id::text`)} from gone))
         and data ->> 'writeId' = any(array(select write_id::text from gone))
         and kind = ${EXPIRY_JOB} and due_at > statement_timestamp() and attempts = 0
         and claim is null and leased_until is null and started_at is null
-    ) select draft_id, wait, client_request_id, steer_id, message from gone order by write_id`;
+    ) select sent_ms, draft_id, wait, client_request_id, steer_id, message from gone order by write_id`;
+}
+
+/** No retry after Stop, even if a send lost its reply. Only writes never handed out prove non-delivery. */
+export async function stopSteerWrites(tx: Tx, order: string, taskId: string): Promise<Set<string>> {
+  const gone = await removeWrites(tx, tx`steer_id in (select 'S' || n from steers where workstream_id = ${order} and task_id = ${taskId})`);
+  return new Set(gone.flatMap(r => r.sent_ms === null && r.steer_id ? [r.steer_id] : []));
 }
 
 export function unsentSteers(tx: Tx, thread: ThreadRef) {

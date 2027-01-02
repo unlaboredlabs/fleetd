@@ -4,6 +4,7 @@
 // steers of the leads area. No node is linked: a running agent's stop finds its machine away.
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Instance } from "../../src/instance.ts";
+import { taskMessage } from "../../src/leads/steer.ts";
 import { OPS } from "../../src/leads/calls.ts";
 import { key, mcpClient, project, type TestDb, team, stopCluster, startTeamsPair, asTeam } from "../harness.ts";
 
@@ -44,10 +45,11 @@ test("an order's close cancels its leftover agents but the train's reviewers, an
   await task(a, 3, first, "queued");
   await task(a, 4, second, "queued");
   await as(a, (tx) => tx`insert into review_tasks (task_id, change_id, role, patch_id) values ('T3', 'X1', 'reviewer', 'p')`);
+  const { steerId } = await taskMessage(one.service, a, { projectRef: P1, by: "lead", agent: { kind: "lead" } }, { taskId: "T2", message: "Cover refunds." });
   const close = OPS.close;
   if (!close) throw new Error("no close op");
   const out = await close(two.service, a, { projectRef: P1, by: "lead:m1/p1", agent: { kind: "lead" } }, { op: "close", workstreamId: first, why: "shipped" } as never);
-  expect(out.next).toBe("Closed. Stopped its agents still at it: T2. T1 could not be stopped yet: call stop_agent on each shortly.");
+  expect(out.next).toBe(`Closed. Stopped its agents still at it: T2. ${steerId} never reached T2. T1 could not be stopped yet: call stop_agent on each shortly.`);
   // T1's machine is away: it keeps running. The reviewer and the other order's agent are left.
   expect(await states(a)).toEqual([
     { n: "1", state: "running" },
