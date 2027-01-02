@@ -199,7 +199,9 @@ const build = (base: Fixture, other: Fixture, extra: Extra = { agents: [], order
       taskId: a.id,
       threadRef: { machineId: ref.machineId, threadId: `s-${a.id}` },
       title: a.title,
-      model: "claude-opus-5-5",
+      // Claude writes and GPT reviews, so the panel shows both at work.
+      ...(a.role === "reviewer" ? { model: "gpt-6.3-astra", modelName: "GPT-6.3 Astra" } : { model: "claude-opus-5-6", modelName: "Opus 5.6" }),
+      effort: "high",
       profile: "high",
       status: done ? "done" : asks ? "waiting" : "working",
       ...(asks ? { statusReason: "take over its iPhone; the sign-in texts a code to a test number" } : {}),
@@ -639,13 +641,26 @@ const HERO_EXTRA: Extra = {
   ],
 };
 
-/** Each bot's colour and body in the landing page's hero (W847), as people pick them. */
-const HERO_LOOKS: Readonly<Record<string, readonly [string, string]>> = {
+/** Each bot's colour and body on fleetd.sh, as people pick them. */
+const LOOKS: Readonly<Record<string, readonly [string, string]>> = {
   storefront: ["orange", "kitty"],
   billing: ["blue", "pebble"],
   Ada: ["purple", "bunny"],
   checkout: ["teal", "ghost"],
   Home: ["green", "toast"],
+};
+
+/** `f` with each bot in its own colour and body. */
+const dressed = (f: Fixture): Fixture => {
+  if (f.snapshot !== undefined)
+    f.snapshot = {
+      ...f.snapshot,
+      projects: arr(f.snapshot["projects"]).filter(isObject).map((p) => {
+        const look = LOOKS[asText(p["title"])];
+        return look === undefined ? p : { ...p, avatarColor: look[0], avatarShape: look[1] };
+      }),
+    };
+  return f;
 };
 
 /** When the landing page's hero shows the app: its other screens say 9:41 (site/home.html), so the fixture's clock is
@@ -667,16 +682,7 @@ const moved = (v: JsonValue, ms: number): JsonValue =>
 /** The showcase with each bot in its own colour and body, and a busier storefront: the landing page's hero shoots it
  * (qa/showcase.spec.ts). */
 const hero = (base: (name: SharedName) => Fixture): Fixture => {
-  const f = Fixture.from(build(base("typical"), base("chat-empty"), HERO_EXTRA), "showcase-hero", "The showcase with each bot in its own colour and body and more at work, for the landing page's hero.");
-  const projects = arr(f.snapshot?.["projects"]).filter(isObject);
-  if (f.snapshot !== undefined)
-    f.snapshot = {
-      ...f.snapshot,
-      projects: projects.map((p) => {
-        const look = HERO_LOOKS[asText(p["title"])];
-        return look === undefined ? p : { ...p, avatarColor: look[0], avatarShape: look[1] };
-      }),
-    };
+  const f = Fixture.from(dressed(build(base("typical"), base("chat-empty"), HERO_EXTRA)), "showcase-hero", "The showcase with each bot in its own colour and body and more at work, for the landing page's hero.");
   // Its clock to 9:40, every time in it with it.
   const ms = Date.parse(f.now.slice(0, 10) + HERO_NOW) - Date.parse(f.now);
   const at = <T,>(v: T): T => moved(v as unknown as JsonValue, ms) as unknown as T;
@@ -744,7 +750,7 @@ const relay = (base: (name: SharedName) => Fixture): Fixture => {
 
 export default defineGroup({
   fixtures: (base) => {
-    const order = build(base("typical"), base("chat-empty"));
+    const order = dressed(build(base("typical"), base("chat-empty")));
     return [order, hero(base), story(hero(base), REQUEST), simple(base), relay(base)];
   },
 });

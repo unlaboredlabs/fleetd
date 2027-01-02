@@ -25,6 +25,7 @@ own machines, and you merge the changes yourself or turn on "Let fleetd merge".
   request, tested and reviewed by three models. Then the lead says: "#231, #232
   and #233 merged as one batch. Saved carts now follow shoppers between the web
   and the iPhone app."
+One real change, from request to merge: https://fleetd.sh/software-factory
 
 
 OTHER TOOLS MAKE YOU MANAGE AGENTS. HERE, YOU JUST CHAT.
@@ -123,6 +124,7 @@ key, and doesn't resell model usage.
   OpenAI         ChatGPT         OpenAI API
 A subscription keeps its own usage limits, and a key is billed by its
 provider. fleetd adds nothing on top.
+More: https://fleetd.sh/claude-code-and-codex-together
 
 
 RUN IT YOURSELF, OR ON FLEETD CLOUD
@@ -131,6 +133,7 @@ own machines, with your own Claude and GitHub. Nothing fleetd runs is needed.
 fleetd cloud, from $20 a month: fleetd runs the workspace for your team, in the
 EU. Agents run on fleetd's computers, or on your own machines at no cost.
 More: https://fleetd.sh/pricing
+and https://fleetd.sh/claude-code-mac-mini
 
 
 PRICING (FLEETD CLOUD)
