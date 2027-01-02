@@ -45,7 +45,9 @@ for (const [where, size] of Object.entries(views))
     ["not getting through", "inline-asks-failed", YES],
   ] as const satisfies readonly (readonly [string, FixtureName, RegExp])[])
     test(`no card that asks changes height when it is answered: ${how}, in ${where}`, async () => {
-      const { app, page, settled, close } = await launch(fixture);
+      // On Linux, compositing these 9,000–14,000 px windows through SwiftShader can stall a click for 30 s.
+      // Let Chromium composite in software directly. Keep the full layout, real clicks and every height sample.
+      const { app, page, settled, close } = await launch(fixture, undefined, { softwareCompositing: true });
       try {
         await settled();
         await openAsks(app, page, size);
