@@ -60,7 +60,6 @@ CREATE TABLE IF NOT EXISTS file(
 ) STRICT, WITHOUT ROWID;
 CREATE INDEX IF NOT EXISTS file_changed ON file(lot, dir, name) WHERE lot > 0;
 CREATE INDEX IF NOT EXISTS file_young ON file(young) WHERE young = 1;
-CREATE INDEX IF NOT EXISTS file_held ON file(held) WHERE held = 1;
 CREATE INDEX IF NOT EXISTS file_unread ON file(held) WHERE held = 2;
 CREATE INDEX IF NOT EXISTS file_later ON file(dir, name) WHERE held = 8;
 CREATE INDEX IF NOT EXISTS file_waits ON file(held) WHERE held = 4;

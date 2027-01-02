@@ -282,30 +282,6 @@ mkdir .gradle; echo old > .gradle/f1`);
     expect(a.has(last)).toBe("999\n");
     expect(a.has("packages/a/node_modules/pkg/f1")).toBe("1\n");
   });
-  test("a last file that exceeds the return limit still refuses an edit or a deletion", async () => {
-    const a = await setup({ returnBytes: 1 << 20 });
-    a.keeper = new FakeKeeper(a.record, { tools: true });
-    a.join();
-    a.begin("install", "git init -q; echo target/ > .gitignore; mkdir target; truncate -s 2M target/big");
-    await a.end("install");
-    expect(a.op("install").end?.tools).toBe(true);
-    const n = a.keeper.gate(false, true, "next");
-    await waitFor(() => a.keeper.gated.has(n), 5_000);
-    expect(a.has("target/big")).toBeUndefined();
-    for (const [path, data] of [["target/big", "edit"], ["target", null]] as const) {
-      const before = a.record.refused.size;
-      a.edit({ [a.file(path)]: data });
-      await a.gate();
-      expect(a.record.refused.size).toBe(before + 1);
-      expect(statSync(a.file("target/big")).size).toBe(2 << 20);
-      expect(a.op("install").home).toBe(false);
-    }
-    a.begin("smaller", "echo small > target/big");
-    await a.end("smaller");
-    expect(a.has("target/big")).toBe("small\n");
-    expect(a.op("install").home).toBe(true);
-  });
-
   test("a refused folder deletion leaves the deferred contents for later lots", async () => {
     const a = await setup();
     a.keeper = new FakeKeeper(a.record, { tools: true });

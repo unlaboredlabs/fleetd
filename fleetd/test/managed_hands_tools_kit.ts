@@ -24,5 +24,5 @@ export async function writer(fuse: boolean) {
     else this.fuse.clear();
     return watch.apply(this, args);
   });
-  return await setup({ workMost: CHECKOUTS_MOST, returnBytes: Infinity });
+  return await setup({ workMost: CHECKOUTS_MOST });
 }
