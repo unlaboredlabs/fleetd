@@ -12,9 +12,10 @@ import { type Area, type Caller, eventsFirst, isHuman, outside, requireRole, tog
 import { labelled, REMOVED } from "../seeing.ts";
 import { announce } from "../people/events.ts";
 import { refOf } from "../people/store.ts";
-import { missingOn, person, relaySaved, withProblems, within } from "./claude_tools.ts";
+import { missingOn, person, relay, withProblems, within } from "./claude_tools.ts";
 import { sessionCall } from "./node.ts";
-import { CAP_ONEPASSWORD, CAP_ONEPASSWORD_CARDS, forgetOn, nodeCan, nodeReady, putLastTest, putToken, removeToken, seenToken, token, tokenSecret } from "./onepassword.ts";
+import { CAP_ONEPASSWORD, CAP_ONEPASSWORD_CARDS, forgetOn, nodeCan, nodeReady, putLastTest, putToken, removeToken, token, tokenRow, tokenSecret } from "./onepassword.ts";
+import { saving } from "./passes.ts";
 import { projectTokenUse } from "./ports.ts";
 import { spreadSecrets } from "./secret_spread.ts";
 import { botSettingsPath } from "../settings_path.ts";
@@ -75,17 +76,20 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["onepassword
   },
 
   onepassword_set: outside(async (out, input) => {
-    const { id, seals, seen } = await within(out, async (tx) => {
-      const id = (await me(tx, out.caller)).personId;
-      return { id, seals: checkSeals(input.sealed), seen: await seenToken(tx, id) };
-    });
-    const look = (tx: Tx) => seenToken(tx, id, true);
-    const none = (problems: string[]) => new ToolError("failed", `No machine took it. ${problems.join(" ")}`, "Save it again while the machines are online.");
-    const { saved, missing, problems } = await relaySaved(out, { secret: tokenSecret(id), seals, what: `1Password token of ${id}`, seen, look, none }, async (tx, { held, problems, moved }) => {
-      if (moved) return undefined;
+    const id = (await within(out, (tx) => me(tx, out.caller))).personId;
+    const seals = checkSeals(input.sealed);
+    const { saved, missing, problems } = await saving(out, tokenRow(id), async () => {
+      const before = (await within(out, (tx) => token(tx, id)))?.sealedOn ?? [];
+      const [held, problems] = await relay(out, tokenSecret(id), seals, undefined, before, `1Password token of ${id}`);
+      if (held.length === 0) {
+        throw new ToolError("failed", `No machine took it. ${problems.join(" ")}`, "Save it again while the machines are online.");
+      }
       const saved: OnePasswordToken = { sealedOn: held, savedAt: isoMs(out.clock.now()) };
-      await putToken(tx, id, saved);
-      return { saved, missing: await missingOn(tx, held), problems };
+      const missing = await within(out, async (tx) => {
+        await putToken(tx, id, saved);
+        return await missingOn(tx, held);
+      });
+      return { saved, missing, problems };
     });
     void spreadSecrets(out);
     const next =
@@ -96,21 +100,23 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["onepassword
 
   onepassword_remove: outside(async (out) => {
     // The row and its `people.changed` go together; the nodes drop the token after.
-    const { id, before } = await within(out, async (tx) => {
-      await eventsFirst(tx);
-      const p = await me(tx, out.caller);
-      const before = await token(tx, p.personId, true);
-      await removeToken(tx, p.personId);
-      await announce(tx, out.clock.now(), { change: "account_removed", person: refOf(p), by: refOf(p) }, `${p.name} removed their 1Password token`);
-      return { id: p.personId, before };
+    const p = await within(out, (tx) => me(tx, out.caller));
+    await saving(out, tokenRow(p.personId), async () => {
+      const before = await within(out, async (tx) => {
+        await eventsFirst(tx);
+        const before = await token(tx, p.personId, true);
+        await removeToken(tx, p.personId);
+        await announce(tx, out.clock.now(), { change: "account_removed", person: refOf(p), by: refOf(p) }, `${p.name} removed their 1Password token`);
+        return before;
+      });
+      if (before) {
+        await forgetOn(
+          out,
+          p.personId,
+          before.sealedOn.map((s) => s.machineId),
+        );
+      }
     });
-    if (before) {
-      await forgetOn(
-        out,
-        id,
-        before.sealedOn.map((s) => s.machineId),
-      );
-    }
     return {
       ok: true,
       next: "Each machine forgot it. Agents started from now on fill logins only with their bot's own OP_SERVICE_ACCOUNT_TOKEN.",

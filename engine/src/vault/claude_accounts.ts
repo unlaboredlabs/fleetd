@@ -7,7 +7,7 @@
 // hub's `Setup.runsOn`, imported), sends the account in the launch and records it per thread (`thread_accounts`).
 // Every function reads in the caller's transaction, so one that fails fails the launch's transaction with it; the
 // hub's "could not read its Claude accounts" refusal has no case here.
-import type { ClaudeAccount, ClaudeChoice, ClaudeHubApi, GeminiKey, OpenaiKey, XaiKey, ClaudeSealedOn, ClaudeSettings, ClaudeSubscription, Person, PersonId, ProjectRef } from "fleetd/contracts";
+import type { ClaudeAccount, ClaudeChoice, ClaudeHubApi, GeminiKey, OpenaiKey, XaiKey, ClaudeSettings, ClaudeSubscription, Person, PersonId, ProjectRef } from "fleetd/contracts";
 import { CAP_ACCOUNT_SLOTS, CAP_TURN_ACCOUNT } from "fleetd/shared/node_link";
 import { accountFromKey, accountKey, CAP_CLAUDE_ACCOUNTS, launchAccount, leadAccountMoved, type NodeAccounts, type Refusal, Setup, type Whose } from "fleetd/hub/claude_accounts/setup";
 import { offline } from "fleetd/hub/link/node_errors";
@@ -19,6 +19,7 @@ import { machineLink } from "../link/area.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
 import { listPeople } from "../people/store.ts";
 import { sessionCall } from "./node.ts";
+import { alone } from "./passes.ts";
 import { setThreadAccountKey } from "./thread_accounts.ts";
 
 export { accountFromKey, accountKey, isRefusal, type Refusal, type Whose } from "fleetd/hub/claude_accounts/setup";
@@ -37,15 +38,6 @@ const MEMBERS_USE_HUB_API = "members_use_hub_api";
 async function get<T>(tx: Tx, account: string, lock = false): Promise<T | undefined> {
   const [row] = await tx<{ data: T }[]>`select data from claude_accounts where account = ${account} ${lock ? tx`for update` : tx``}`;
   return row?.data;
-}
-
-/** What a save read of a secret's row: the machines that hold it, and the row's version, which every write changes. */
-export type Seen = { on: ClaudeSealedOn[]; version?: string };
-
-export async function seen(tx: Tx, account: string, lock = false): Promise<Seen> {
-  const [row] = await tx<{ on: ClaudeSealedOn[]; version: string }[]>`select data -> 'sealedOn' as on, xmin::text || ctid::text as version
-    from claude_accounts where account = ${account} ${lock ? tx`for update` : tx``}`;
-  return row ?? { on: [] };
 }
 
 async function put(tx: Tx, account: string, value: unknown): Promise<void> {
@@ -273,5 +265,5 @@ export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
 /** `vault.claude_forget`: it holds no transaction while a node answers; run again, it only asks the nodes again. */
 export const forgetJob = outsideJob(async (run, job) => {
   const { account, machines } = job.data as ForgetData;
-  await forgetOn(run, account, machines);
+  await alone(run, accountKey(account), () => forgetOn(run, account, machines));
 });

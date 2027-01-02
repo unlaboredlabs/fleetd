@@ -20,7 +20,7 @@
 //
 // No key or token is logged, returned or kept; a pass that fails says so in the log and the next link tries again.
 import { signinAccess } from "fleetd/box/grok";
-import type { ClaudeSealedOn, KnownModelProvider, ModelSubscription, OnePasswordToken, PersonId } from "fleetd/contracts";
+import type { ClaudeSealedOn, KnownModelProvider, ModelSubscription, PersonId } from "fleetd/contracts";
 import { CAP_ACCOUNT_SLOTS, CAP_CONNECTIONS, CAP_GEMINI_KEY, CAP_GROK_SIGNIN, CAP_MODEL_ACCOUNTS, CAP_CODEX, CAP_ONEPASSWORD, CAP_OPENAI_KEY, CAP_XAI_KEY, CAP_SECRET_RESEAL, CAP_TOOL_OPTIONS } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { codingToolName, type CodingToolId } from "fleetd/shared/tool_options";
@@ -35,16 +35,12 @@ import { ensureRenewals } from "./chatgpt_renew.ts";
 import * as accounts from "./claude_accounts.ts";
 import { putSubscription, subscription } from "./model_accounts.ts";
 import { sessionCall } from "./node.ts";
-import { type On, onePass, want, where, within } from "./passes.ts";
-import { putToken, token } from "./onepassword.ts";
+import { alone, type On, onePass, want, where, within } from "./passes.ts";
+import { putToken, token, tokenRow } from "./onepassword.ts";
 import { bringOptions } from "./tool_options.ts";
 import { open, sealTo } from "./team_keys.ts";
 
 type Call = { op: string } & Record<string, unknown>;
-
-/** `m` has the value but the older address, and no other machine could seal it the value again: the call that gives it
- * the address saved now, and what records that. */
-type Readdress = { call: Call; record: Held["record"] };
 
 /** One secret the team keeps on machines, and how it moves to one more. */
 export type Held = {
@@ -56,18 +52,14 @@ export type Held = {
   /** What one that holds it says it can do to seal it on: CAP_SECRET_RESEAL when not given. */
   seals?: string;
   reseal: (to: string) => Call;
+  /** Its row, where a save and each delivery go one at a time (./passes.ts `alone`), and the row now, as `on` and
+   * `endpoint` are what this pass read. */
+  row?: { name: string; endpoint?: string; now: (tx: Tx) => Promise<{ endpoint?: string; sealedOn: ClaudeSealedOn[] } | undefined> };
   /** The save that puts a box on a machine, with the key's endpoint. */
   put: (sealed: string) => Call;
   /** Records machine `m` as holding it at `fingerprint`, while that is still its value. "again": it was replaced since;
    * "gone": it was removed since, and `m` is told to forget it. */
-  record: (tx: Tx, m: string, fingerprint: string) => Promise<void | "again" | "gone" | Readdress>;
-  /** Whether it is still as this pass read it, asked just before it is sent: an older one sent after a save could
-   * replace the only newer one there is. */
-  current?: (tx: Tx) => Promise<boolean>;
-  /** Machine `m` answered another value than the one brought: a save not written yet reached it first, and this put its
-   * older address beside that save's value. `m` no longer counts as holding it, which that save notices (`relaySaved`).
-   * "again": the save is in the row already. */
-  other?: (tx: Tx, m: string) => Promise<"again" | void>;
+  record: (tx: Tx, m: string, fingerprint: string) => Promise<void | "again" | "gone">;
   forget?: { call: Call; done: (tx: Tx, m: string) => Promise<"again" | "gone"> };
   /** A secret the service keeps itself: sealed by it to `to`, with no machine asked; none once it is gone. */
   sealFor?: (tx: Tx, to: string) => Promise<string | undefined>;
@@ -133,40 +125,22 @@ const variableHeld = (tool: CodingToolId, name: string, on: ClaudeSealedOn[]): H
   },
 });
 
-/** What a team key's machines are recorded with (`op`: the call that keeps it), for the key as this pass read it (`was`). */
 const keyRecord = <T extends { endpoint?: string; sealedOn: ClaudeSealedOn[] }>(
   read: (tx: Tx, lock?: boolean) => Promise<T | undefined>,
   put: (tx: Tx, key: T) => Promise<void>,
-  was: T,
-  op?: string,
-): Pick<Held, "record" | "other" | "current"> => {
-  // Written even when that changes nothing: a save under way sees by it that `m` was sent something (`relaySaved`).
-  const drop = async (tx: Tx, now: T, m: string) => {
+  endpoint: string | undefined,
+): Held["record"] => async (tx, m, fingerprint) => {
+  const now = await read(tx, true);
+  if (!now) return "gone";
+  const on = now.endpoint === endpoint ? holding(now.sealedOn, m, fingerprint) : undefined;
+  if (!on) {
     const rest = now.sealedOn.filter((x) => x.machineId !== m);
-    await put(tx, rest.length > 0 ? { ...now, sealedOn: rest } : now);
-  };
-  return {
-    record: async (tx, m, fingerprint) => {
-      const now = await read(tx, true);
-      if (!now) return "gone";
-      const on = holding(now.sealedOn, m, fingerprint);
-      if (on && now.endpoint === was.endpoint) return await put(tx, { ...now, sealedOn: on });
-      await drop(tx, now, m);
-      if (!on || !op || now.sealedOn.some((x) => x.machineId !== m)) return "again";
-      const { endpoint } = now;
-      return { call: { op, set: endpoint !== undefined ? { endpoint } : {} }, record: keyRecord(read, put, now, op).record };
-    },
-    current: async (tx) => {
-      const now = await read(tx);
-      return now !== undefined && now.endpoint === was.endpoint && now.sealedOn.some((x) => x.fingerprint === was.sealedOn[0]!.fingerprint);
-    },
-    other: async (tx, m) => {
-      const now = await read(tx, true);
-      if (!now) return;
-      await drop(tx, now, m);
-      if (now.endpoint !== was.endpoint || !holding(now.sealedOn, m, was.sealedOn[0]!.fingerprint)) return "again";
-    },
-  };
+    if (rest.length > 0 && rest.length !== now.sealedOn.length) {
+      await put(tx, { ...now, sealedOn: rest });
+    }
+    return "again";
+  }
+  await put(tx, { ...now, sealedOn: on });
 };
 
 async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
@@ -178,9 +152,10 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "the team's Gemini key",
       on: gemini.sealedOn,
       takes: CAP_GEMINI_KEY,
+      row: { name: accounts.GEMINI, endpoint, now: accounts.geminiKey },
       reseal: (to) => ({ op: "gemini_key_reseal", to }),
       put: (sealed) => ({ op: "gemini_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      ...keyRecord(accounts.geminiKey, accounts.putGeminiKey, gemini, "gemini_key"),
+      record: keyRecord(accounts.geminiKey, accounts.putGeminiKey, endpoint),
     });
   }
   const xai = await accounts.xaiKey(tx);
@@ -190,9 +165,10 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "the team's xAI key",
       on: xai.sealedOn,
       takes: CAP_XAI_KEY,
+      row: { name: accounts.XAI, endpoint, now: accounts.xaiKey },
       reseal: (to) => ({ op: "xai_key_reseal", to }),
       put: (sealed) => ({ op: "xai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      ...keyRecord(accounts.xaiKey, accounts.putXaiKey, xai, "xai_key"),
+      record: keyRecord(accounts.xaiKey, accounts.putXaiKey, endpoint),
     });
   }
   const openai = await accounts.openaiKey(tx);
@@ -202,9 +178,10 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "the team's OpenAI key",
       on: openai.sealedOn,
       takes: CAP_OPENAI_KEY,
+      row: { name: accounts.OPENAI, endpoint, now: accounts.openaiKey },
       reseal: (to) => ({ op: "openai_key_reseal", to }),
       put: (sealed) => ({ op: "openai_key", set: { sealed, ...(endpoint !== undefined ? { endpoint } : {}) } }),
-      ...keyRecord(accounts.openaiKey, accounts.putOpenaiKey, openai, "openai_key"),
+      record: keyRecord(accounts.openaiKey, accounts.putOpenaiKey, endpoint),
     });
   }
   for (const { id, name, address, sealedOn } of await connections(tx)) {
@@ -235,10 +212,14 @@ async function heldAll(tx: Tx, service: Service): Promise<Held[]> {
       what: "a 1Password token",
       on: t.sealedOn,
       takes: CAP_ONEPASSWORD,
+      row: { name: tokenRow(personId), now: (tx) => token(tx, personId) },
       reseal: (to) => ({ op: "onepassword_token_reseal", personId, to }),
       put: (sealed) => ({ op: "onepassword_token", personId, sealed }),
-      // As a team key, with no address.
-      ...keyRecord<OnePasswordToken & { endpoint?: string }>((tx, lock) => token(tx, personId, lock), (tx, now) => putToken(tx, personId, now), t),
+      record: async (tx, m, fingerprint) => {
+        const now = await token(tx, personId, true);
+        const on = now && holding(now.sealedOn, m, fingerprint);
+        if (now && on) await putToken(tx, personId, { ...now, sealedOn: on });
+      },
     });
   }
   // Made and kept on the team's own machines alone: each goes from one that has it to the others.
@@ -329,23 +310,20 @@ async function bring(o: On, h: Held, m: string): Promise<void> {
       problems.push(`${where(holder)} holds it no more`);
       continue;
     }
-    if (h.current && !(await within(o, h.current))) return void spreadSecrets(o);
-    const got = (await sessionCall(o, m, h.put(sealed))).fingerprint;
-    if (got !== fingerprint) {
-      if (h.other && (await within(o, (tx) => h.other!(tx, m))) === "again") return void spreadSecrets(o);
-      throw new Error(`${where(m)} kept another value than ${where(holder)} sealed`);
-    }
-    const record = () => within(o, (tx) => h.record(tx, m, fingerprint));
-    let now = await record();
-    while (typeof now === "object") {
-      const next = now;
-      await sessionCall(o, m, next.call);
-      now = await within(o, (tx) => next.record(tx, m, fingerprint));
-    }
-    if (now === "gone" && h.forget) {
+    const send = async () => {
+      if (h.row) {
+        // Saved again since this pass read it: a new pass brings that.
+        const row = await within(o, h.row.now);
+        if (!row || want({ on: row.sealedOn }) !== fingerprint || row.endpoint !== h.row.endpoint) return "again";
+      }
+      const got = (await sessionCall(o, m, h.put(sealed))).fingerprint;
+      if (got !== fingerprint) throw new Error(`${where(m)} kept another value than ${where(holder)} sealed`);
+      const now = await within(o, (tx) => h.record(tx, m, fingerprint));
+      if (now !== "gone" || !h.forget) return now;
       await sessionCall(o, m, h.forget.call);
-      now = await within(o, (tx) => h.forget!.done(tx, m));
-    }
+      return await within(o, (tx) => h.forget!.done(tx, m));
+    };
+    const now = await (h.row ? alone(o, h.row.name, send) : send());
     if (now === "again") return void spreadSecrets(o);
     if (now === "gone") return;
     console.info(`secrets: ${h.what} reached ${where(m)}, sealed by ${where(holder)}`);

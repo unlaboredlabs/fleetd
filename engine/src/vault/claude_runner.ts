@@ -29,7 +29,7 @@ import { machineBoxKey, machineLink } from "../link/rows.ts";
 import { ownRunners } from "../machines/own_runners.ts";
 import * as accounts from "./claude_accounts.ts";
 import { sessionCall } from "./node.ts";
-import { type On, onePass, want, where, within } from "./passes.ts";
+import { alone, type On, onePass, want, where, within } from "./passes.ts";
 import { boxPublicKey, open, openBox, seal, sealTo } from "./team_keys.ts";
 
 /** An account the team has, where it is held now, and the hub key's endpoint. */
@@ -126,51 +126,58 @@ async function keep(o: On, h: Held): Promise<boolean> {
   return false;
 }
 
-/** Records machine `m` as holding the account at `fingerprint` (and `h.endpoint` for the hub key), while that is still
- * the account's value. Else `m` no longer counts as holding it, and the row is written even when that changes nothing: a
- * save under way sees by it that `m` was sent something (./claude_tools.ts `relaySaved`). */
+/** Records machine `m` as holding the account at `fingerprint` (and `h.endpoint` for the hub key), while that is still the account's value. */
 async function record(tx: Tx, h: Held, fingerprint: string, m: string): Promise<"recorded" | "again" | "gone"> {
   const put = (on: ClaudeSealedOn[]) =>
     on.some((x) => x.fingerprint === fingerprint)
       ? [...on.filter((x) => x.machineId !== m), { machineId: m, fingerprint }].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0))
       : undefined;
-  const without = (on: ClaudeSealedOn[]) => (on.some((x) => x.machineId !== m) ? on.filter((x) => x.machineId !== m) : on);
   if (h.account.kind === "hub") {
     const api = await accounts.hubApi(tx, true);
     if (!api) return "gone";
     const on = api.endpoint === h.endpoint ? put(api.sealedOn) : undefined;
-    await accounts.putHubApi(tx, { ...api, sealedOn: on ?? without(api.sealedOn) });
-    return on ? "recorded" : "again";
+    if (!on) {
+      const rest = api.sealedOn.filter((x) => x.machineId !== m);
+      if (rest.length > 0 && rest.length !== api.sealedOn.length) {
+        await accounts.putHubApi(tx, { ...api, sealedOn: rest });
+      }
+      return "again";
+    }
+    await accounts.putHubApi(tx, { ...api, sealedOn: on });
+    return "recorded";
   }
   const sub = await accounts.subscription(tx, accountKey(h.account), true);
   if (!sub) return "gone";
   const on = put(sub.sealedOn);
-  await accounts.putSubscription(tx, accountKey(h.account), { ...sub, sealedOn: on ?? without(sub.sealedOn) });
-  return on ? "recorded" : "again";
+  if (!on) return "again";
+  await accounts.putSubscription(tx, accountKey(h.account), { ...sub, sealedOn: on });
+  return "recorded";
 }
 
-/** Seals the copy to machine `m`'s box key of its link now and hands it over. */
+/** Seals the copy to machine `m`'s box key of its link now and hands it over, while nothing else sends the account. */
 async function bring(o: On, h: Held, m: string): Promise<void> {
   const fingerprint = want(h)!;
-  const sealed = await within(o, async (tx) => {
-    const to = await machineBoxKey(tx, m);
-    if (!to) throw new Error(`${where(m)} gave no key to seal it to`);
-    // Saved again since this pass read it: the older one isn't sent after it, as `m` may be all that holds the newer.
-    const now = await heldNow(tx, h.account);
-    if (!now || want(now) !== fingerprint || now.endpoint !== h.endpoint) return undefined;
-    const plain = await copyOf(tx, o.service, h);
-    if (!plain) throw new Error("the service keeps no copy of it");
-    try {
-      return Buffer.from(sealTo(new Uint8Array(Buffer.from(to, "base64")), plain)).toString("base64");
-    } finally {
-      plain.fill(0);
-    }
+  const state = await alone(o, accountKey(h.account), async () => {
+    const sealed = await within(o, async (tx) => {
+      const to = await machineBoxKey(tx, m);
+      if (!to) throw new Error(`${where(m)} gave no key to seal it to`);
+      // Saved again since this pass read it: a new pass brings that.
+      const now = await heldNow(tx, h.account);
+      if (!now || want(now) !== fingerprint || now.endpoint !== h.endpoint) return undefined;
+      const plain = await copyOf(tx, o.service, h);
+      if (!plain) throw new Error("the service keeps no copy of it");
+      try {
+        return Buffer.from(sealTo(new Uint8Array(Buffer.from(to, "base64")), plain)).toString("base64");
+      } finally {
+        plain.fill(0);
+      }
+    });
+    if (sealed === undefined) return "again";
+    const set = { sealed, ...(h.endpoint !== undefined ? { endpoint: h.endpoint } : {}) };
+    const got = (await sessionCall(o, m, { op: "claude_account_secret", account: h.account, set })).fingerprint;
+    if (got !== fingerprint) throw new Error(`${where(m)} kept another value than the one kept for it`);
+    return await within(o, (tx) => record(tx, h, fingerprint, m));
   });
-  if (sealed === undefined) return void toMachines(o, m);
-  const set = { sealed, ...(h.endpoint !== undefined ? { endpoint: h.endpoint } : {}) };
-  const got = (await sessionCall(o, m, { op: "claude_account_secret", account: h.account, set })).fingerprint;
-  if (got !== fingerprint) throw new Error(`${where(m)} kept another value than the one kept for it`);
-  const state = await within(o, (tx) => record(tx, h, fingerprint, m));
   if (state === "again") return void toMachines(o, m);
   if (state === "gone") return;
   console.info(`claude accounts: ${shown(h.account)} reached ${where(m)}`);

@@ -5,13 +5,14 @@
 // At a task's launch the caller names the person whose work it is (`forTask`: the Claude accounts' rule) when they
 // saved a token; the node gives their token to the session's fill_credential when its project and order have no
 // `OP_SERVICE_ACCOUNT_TOKEN` of their own. A lead falls back on nobody's.
-import type { ClaudeSealedOn, OnePasswordTest, OnePasswordToken, PersonId } from "fleetd/contracts";
+import type { OnePasswordTest, OnePasswordToken, PersonId } from "fleetd/contracts";
 import { CAP_ONEPASSWORD } from "fleetd/hub/onepassword/caps";
 import { offline } from "fleetd/hub/link/node_errors";
 import { ToolError } from "fleetd/shared/errors";
 import { addJob, outsideJob, type Service, type Tx } from "../area.ts";
 import { machineLink } from "../link/area.ts";
-import { forgetSecret, type NodeSecret, type Seen, setup, type Whose, whoseForTask } from "./claude_accounts.ts";
+import { forgetSecret, type NodeSecret, setup, type Whose, whoseForTask } from "./claude_accounts.ts";
+import { alone } from "./passes.ts";
 
 export { CAP_ONEPASSWORD, CAP_ONEPASSWORD_CARDS } from "fleetd/hub/onepassword/caps";
 
@@ -19,13 +20,6 @@ export { CAP_ONEPASSWORD, CAP_ONEPASSWORD_CARDS } from "fleetd/hub/onepassword/c
 export async function token(tx: Tx, person: PersonId, lock = false): Promise<OnePasswordToken | undefined> {
   const [row] = await tx<{ data: OnePasswordToken }[]>`select data from onepassword_tokens where person_id = ${person} ${lock ? tx`for update` : tx``}`;
   return row?.data;
-}
-
-/** What a save reads of the token's row first. */
-export async function seenToken(tx: Tx, person: PersonId, lock = false): Promise<Seen> {
-  const [row] = await tx<{ on: ClaudeSealedOn[]; version: string }[]>`select data -> 'sealedOn' as on, xmin::text || ctid::text as version
-    from onepassword_tokens where person_id = ${person} ${lock ? tx`for update` : tx``}`;
-  return row ?? { on: [] };
 }
 
 export async function putToken(tx: Tx, person: PersonId, t: OnePasswordToken): Promise<void> {
@@ -77,6 +71,9 @@ export async function nodeReady(tx: Tx, m: string): Promise<void> {
 
 export const tokenSecret = (personId: PersonId): NodeSecret => ({ call: (set) => ({ op: "onepassword_token", personId, ...set }), ready: nodeReady });
 
+/** What only one at a time sends (./passes.ts `alone`): the person's token. */
+export const tokenRow = (person: PersonId) => `1password:${person}`;
+
 /** Each online node of `machines` forgets the person's token, asked with no transaction open. One offline keeps it unused, as on the hub. */
 export const forgetOn = (at: { service: Service; team: string }, person: PersonId, machines: string[]): Promise<void> =>
   forgetSecret(at, tokenSecret(person), machines, `1Password token of ${person}`);
@@ -99,5 +96,5 @@ export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
 /** `vault.onepassword_forget`: it holds no transaction while a node answers; run again, it only asks the nodes again. */
 export const forgetJob = outsideJob(async (run, job) => {
   const { person, machines } = job.data as ForgetData;
-  await forgetOn(run, person, machines);
+  await alone(run, tokenRow(person), () => forgetOn(run, person, machines));
 });
