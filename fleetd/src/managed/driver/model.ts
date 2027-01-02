@@ -1,4 +1,5 @@
 import { grokModelCatalog } from "../../node/runner/host/grok_relay.ts";
+import { UNANSWERED } from "../../shared/managed/machine.ts";
 import { MANAGED_STEP, type RunUsage } from "../../shared/sessions.ts";
 import { GOOGLE_MODEL, geminiAnswer } from "./gemini.ts";
 import type { SignIn } from "./program.ts";
@@ -9,7 +10,20 @@ export interface Question {
   saved: Promise<"saved" | "conflict" | "stopped">;
   /** Hears of an answer that is thrown away: in the end what it took, and how to end it before. */
   unused?(usage: Promise<RunUsage | undefined>, stop: () => void): void;
+  /** Whether it may be asked again now that its connection broke: never once its run was stopped. A stop meanwhile calls
+   * `stop`, until what this returns is called. Without this it is never asked again. */
+  repeat?(stop: () => void): (() => void) | undefined;
 }
+
+/**
+ * A question whose connection to the service broke before any answer is asked again at once, this often at most. The
+ * model may have read it before, so it can be paid for twice. Any answer, also a refusal, is passed on instead.
+ * `withinMs`: a question no instance takes is ended after 5 minutes (../vm/guest/link.ts) and isn't asked again, and
+ * one asked again waits no longer in all than the silence that has an agent stopped as stuck (hub/watchdog/rules.ts).
+ */
+export const REPEATS = { most: 2, withinMs: 4 * 60_000 };
+/** Tells the service which repeat this is and how the connection before broke, for its log. It never goes to a provider. */
+export const REPEAT = "x-fleetd-repeat";
 
 const first = (...counts: unknown[]) => counts.find(n => typeof n === "number") as number | undefined ?? 0;
 
@@ -55,7 +69,7 @@ const notForwarded = (code: number, status: string) => Response.json({ error: { 
 // share the same connection. Only the fixed upstream socket can carry a request out of the VM, and the service supplies
 // credentials there.
 export function modelDoor(path: string | undefined, upstream: string, signIn: SignIn | undefined, ask: (request: Request) => Question, relay?: { url: string; token: string }, unready?: (why: { code: number; message: string }) => void) {
-  const forward = async (request: Request, signIn: SignIn, body: true | string, signal: AbortSignal): Promise<Response> => {
+  const forward = async (request: Request, signIn: SignIn, body: true | string, signal: AbortSignal, repeat?: () => (() => void) | undefined): Promise<Response> => {
     const { pathname, search } = new URL(request.url);
     const headers = new Headers(request.headers);
     if (typeof body === "string") {
@@ -64,18 +78,37 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
     }
     // Only the checked stand-in goes on to the service, which replaces it with the real sign-in.
     for (const name of ["authorization", "x-api-key", "x-goog-api-key"]) if (name !== signIn.header) headers.delete(name);
-    for (const name of ["host", "connection", "transfer-encoding"]) headers.delete(name);
+    for (const name of ["host", "connection", "transfer-encoding", REPEAT]) headers.delete(name);
     // OpenCode's existing relay accounts for usage, steering and endpoint failures.
     if (relay) {
       headers.delete(signIn.header);
       headers.set("authorization", "Bearer " + relay.token);
+    } else {
+      // A connection tells whether its one question was answered (../vm/guest/link.ts, `Question`).
+      headers.set("connection", "close");
     }
     const grokModels = signIn.grok === true && pathname === "/v1/models";
     if (grokModels) headers.delete("accept-encoding");
-    const call = fetch((relay?.url ?? "http://localhost") + pathname + search, {
-      unix: relay ? undefined : upstream, method: request.method, headers, body: typeof body === "string" ? body : request.body, redirect: "manual",
-      signal, timeout: false, decompress: grokModels,
-    });
+    // Kept whole where it may be asked again. OpenCode's relay is asked once: its calls carry a name the service takes once.
+    const again = relay ? undefined : repeat;
+    const bytes = typeof body === "string" ? body : again && request.body ? await request.bytes() : request.body;
+    const from = Date.now();
+    const post = async (n = 0): Promise<Response> => {
+      const answer = await fetch((relay?.url ?? "http://localhost") + pathname + search, {
+        unix: relay ? undefined : upstream, method: request.method, headers, body: bytes, redirect: "manual",
+        signal, timeout: false, decompress: grokModels,
+      });
+      if (!answer.headers.has(UNANSWERED)) return answer;
+      const done = signal.aborted || n === REPEATS.most || Date.now() - from > REPEATS.withinMs ? undefined : again?.();
+      if (!done) throw new Error("its connection broke before any answer");
+      headers.set(REPEAT, `${n + 1} ECONNRESET`);
+      try {
+        return await post(n + 1);
+      } finally {
+        done();
+      }
+    };
+    const call = post();
     // Managed Grok Build connects here directly, bypassing the node's relay.
     if (grokModels) {
       const response = await call;
@@ -117,13 +150,14 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
       const denied = () => signIn.grok
         ? Response.json({ error: { message: "A network issue interrupted the Grok response." } }, { status: 400 })
         : new Response(null, { status: 409, headers: { "x-should-retry": "false" } });
-      const { send: sending, saved, unused } = ask(request);
+      const { send: sending, saved, unused, repeat } = ask(request);
       const send = await sending;
       if (send === false || request.signal.aborted) return denied();
       const call = new AbortController();
       const stop = () => call.abort();
       request.signal.addEventListener("abort", stop);
-      const held = forward(request, signIn, send, call.signal).then(hold);
+      let dropped = false;
+      const held = forward(request, signIn, send, call.signal, () => dropped ? undefined : repeat?.(stop)).then(hold);
       // One that fails is told in its turn.
       held.catch(() => {});
       let how: "saved" | "conflict" | "stopped" | undefined;
@@ -131,6 +165,7 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
         how = await saved;
         if (request.signal.aborted) how = "stopped";
       } finally {
+        dropped = how !== "saved";
         // One thrown away is read to its end, where it says what it took, unless the agent is stopped.
         if (how === "stopped") stop();
         else if (how !== "saved") request.signal.removeEventListener("abort", stop);

@@ -21,6 +21,8 @@ export type PairName = { agent: string; make: number };
  */
 export const ENDS = ["session", "driver", "hands", "guest"] as const;
 export type End = (typeof ENDS)[number];
+/** In the machine's own answer to a model question whose connection ended before any byte of the service's. */
+export const UNANSWERED = "x-fleetd-unanswered";
 /** What a pair opens a channel to the service for: one connection for model calls, one to fleetd's own tools, or one
  * connection or name of the workspace's private network. The last only after the service said it is on (`tailnet` below):
  * the machine's first line is `Asks`. */

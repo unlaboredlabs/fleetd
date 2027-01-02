@@ -7,7 +7,7 @@
 // its own channels, and the machine gives it for a pair's (from the socket the connection came in on).
 import { Duplex } from "node:stream";
 import { CHUNK, Mux, NODE_CHANNELS, type Target as MuxTarget } from "../../../node/sandbox/mux.ts";
-import { ENDS, type Door, type End, type Folder, type Make, type PairName, type Secret, type Space } from "../../../shared/managed/machine.ts";
+import { ENDS, UNANSWERED, type Door, type End, type Folder, type Make, type PairName, type Secret, type Space } from "../../../shared/managed/machine.ts";
 import { receive } from "../../hands/socket.ts";
 
 /** What does the questions, and has the pairs' ends. */
@@ -82,6 +82,31 @@ class Pieces extends Duplex {
   override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
     this.inner.destroy();
     done(error);
+  }
+}
+
+/** A question to the model. One whose connection ends before any byte of an answer is told so: its asker can't tell that
+ * from an answer that broke in its first line (../../driver/model.ts). */
+class Question extends Pieces {
+  #answered = false;
+  override _write(chunk: Buffer, encoding: BufferEncoding, done: (error?: Error | null) => void): void {
+    this.#answered = true;
+    super._write(chunk, encoding, done);
+  }
+  override _final(done: (error?: Error | null) => void): void {
+    this.#unanswered();
+    super._final(done);
+  }
+  override _destroy(error: Error | null, done: (error?: Error | null) => void): void {
+    if (this.#answered || this.inner.destroyed) return super._destroy(error, done);
+    this.#unanswered();
+    // What is left of the question is read, as closing over it could drop the word.
+    this.inner.removeAllListeners("data").resume().end();
+    done(error);
+  }
+  #unanswered(): void {
+    if (!this.#answered) this.inner.write(`HTTP/1.1 502 Bad Gateway\r\n${UNANSWERED}: 1\r\ncontent-length: 0\r\nconnection: close\r\n\r\n`);
+    this.#answered = true;
   }
 }
 
@@ -263,7 +288,7 @@ export function link(asked: Asked, waitMs = MODEL_WAIT_MS): Link {
         mux.open(next++, target, new Pieces(near));
         return true;
       }
-      const end = new Pieces(near, MODEL_AHEAD);
+      const end = new Question(near, MODEL_AHEAD);
       const until = Date.now() + waitMs;
       const ask = (pause: number) => {
         // The program stopped, or gave the call up.

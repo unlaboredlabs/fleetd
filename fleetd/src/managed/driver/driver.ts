@@ -526,7 +526,13 @@ export class ProgramHost {
       return how && !stopped() ? how : "stopped" as const;
     });
     saved.catch(send.reject);
-    return { send: send.promise, saved, unused: (usage, stop) => {
+    return { send: send.promise, saved, repeat: stop => {
+      if (this.#closing || stopped()) return;
+      // Its own entry: `unused` may add the same question before this is over.
+      const cancel = () => stop();
+      this.#unused.add(cancel);
+      return () => void this.#unused.delete(cancel);
+    }, unused: (usage, stop) => {
       if (this.#closing || stopped()) stop();
       this.#unused.add(stop);
       void usage.then(async usage => {
