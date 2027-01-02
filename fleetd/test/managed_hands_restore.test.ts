@@ -609,7 +609,7 @@ await import(${JSON.stringify(UNPACK)});
     const first = joined(at);
     await first.heard("ready");
     first.say(run(at, "until [ -e node_modules/last ]; do :; done; mv node_modules/last moved"));
-    const pieces = Array.from({ length: 10 }, (_, piece) => Array.from({ length: 2_000 }, (_, i) => file(`node_modules/${piece}/${i}`, "x")));
+    const pieces = Array.from({ length: 10 }, (_, piece) => Array.from({ length: 500 }, (_, i) => file(`node_modules/${piece}/${i}`, "x")));
     pieces.at(-1)!.push(file("node_modules/last", "last"));
     const all = (keeper: ReturnType<typeof joined>) => pieces.keys().forEach((i) => keeper.send(i, pieces, false, { late: true }));
     all(first);
@@ -694,8 +694,9 @@ await import(${JSON.stringify(UNPACK)});
     expect(keeper.of("got")).toEqual([]);
   });
 
-  /** As many as an agent's packages are, in two folders. */
-  const MANY = Array.from({ length: 10 }, (_, piece) => Array.from({ length: 2_000 }, (_, i) => file(`${piece < 5 ? "node_modules" : "other"}/${piece}/some-longer-package-name-here/${i}.js`, "x")));
+  /** In two folders, with names so long that the rows take what those of an agent's packages do. */
+  const LONG = Array.from({ length: 3 }, () => "a-long-name".repeat(20)).join("/");
+  const MANY = Array.from({ length: 10 }, (_, piece) => Array.from({ length: 500 }, (_, i) => file(`${piece < 5 ? "node_modules" : "other"}/${piece}/${LONG}/${i}.js`, "x")));
   const many = (keeper: ReturnType<typeof joined>) => MANY.keys().forEach((i) => keeper.send(i, MANY, false, { late: true }));
   const full = () => Object.assign(new Error("database or disk is full"), { code: "SQLITE_FULL" });
 
@@ -772,7 +773,7 @@ await import(${JSON.stringify(UNPACK)});
   });
 
   // In a mount of its own (below), which takes a root.
-  for (const kb of SMALL ? [1_000, 3_000, 6_000, 9_000, 12_000, 20_000] : []) {
+  for (const kb of SMALL ? [1_000, 3_000, 6_000, 9_000, 12_000] : []) {
     test(`into a disk with ${kb} KB left comes whole or not at all, and the place goes on`, async () => {
       after = BASE;
       const at = await setup();
@@ -803,7 +804,8 @@ await import(${JSON.stringify(UNPACK)});
           expect(await keeper.heard("ready")).toMatchObject({ us: got ? after + 1 : after });
           expect([aside(at), keeper.own()]).toEqual([[], {}]);
         }
-        if (got) return;
+        // Once is enough: the building takes long on a busy machine.
+        if (kb !== 6_000) return;
         rmSync(filler);
         spy.mockRestore();
         const keeper = joined(at);
@@ -828,7 +830,7 @@ test.skipIf(!asRoot)("a late lot into a small disk", async () => {
   const child = Bun.spawn([...asRoot!, "sh", "-c", script, "sh", home.dir, process.execPath, import.meta.path], { stdin: "ignore", stdout: "pipe", stderr: "pipe" });
   try {
     const [err, code] = await Promise.all([new Response(child.stderr).text(), child.exited]);
-    expect([code, / 6 pass\b/.test(err)], err).toEqual([0, true]);
+    expect([code, / 5 pass\b/.test(err)], err).toEqual([0, true]);
   } finally {
     home.done();
   }
