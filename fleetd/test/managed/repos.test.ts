@@ -497,21 +497,26 @@ if (!root) {
   }, 30_000);
 
   test("no room is said before anything is half there: idle copies go first, then it's \"room\", or \"big\" for one that never fits", async () => {
-    const lines = "a line that packs well\n".repeat(400_000); // 9 MB
+    const lines = "a line that packs well\n".repeat(100_000); // 2.3 MB
     const small = commit("github.com/acme/small", { "a.txt": "a\n" });
     const mid = commit("github.com/acme/mid", { "a.txt": lines, "b.txt": `b${lines}` });
     const other = commit("github.com/acme/other", { "a.txt": lines, "b.txt": `b${lines}`, "c.txt": "c" });
     const big = commit("github.com/acme/big", Object.fromEntries([..."abcdef"].map((name) => [name, name + lines])));
-    const packed = commit("github.com/acme/packed", { "a.bin": Array.from({ length: 512 }, () => Buffer.from(crypto.getRandomValues(new Uint8Array(48 * 1024))).toString("base64")).join("") });
+    const packedHost = owned(source("github.com/acme/packed"));
+    git(packedHost, "init", "-q", "-b", "main");
+    git(packedHost, "config", "uploadpack.allowAnySHA1InWant", "true");
+    git(packedHost, "config", "core.compression", "0"); // The 9 MiB of random bytes below cannot compress.
+    expect(as(packedHost, "dd", "if=/dev/urandom", "of=a.bin", "bs=1M", "count=9").code).toBe(0);
+    const packed = commit("github.com/acme/packed", {});
     await onDisk(async (at) => {
-      const m = await machine({ dir: join(at, "repos"), keep: 2 * 1024 * 1024 });
+      const m = await machine({ dir: join(at, "repos"), keep: 512 * 1024 });
       const of = (repo: string) => ({ repo, may: [repo] });
       // Space promised to agents without repository layers can be had on a different machine.
-      m.o.pending = () => 32 << 20;
+      m.o.pending = () => 8 << 20;
       m.o.otherAgents = () => true;
       expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: false, why: "room" });
       // A fresh disk still has its own reserve, and the pack plus checkout can never fit here.
-      m.o.pending = () => 1 << 20;
+      m.o.pending = () => 256 << 10;
       m.o.otherAgents = () => false;
       expect(await m.repos.folder(m.ask("e", packed, of("github.com/acme/packed")))).toMatchObject({ ok: false, why: "big" });
       await m.repos.folder(m.ask("a", small, of("github.com/acme/small")));
@@ -528,7 +533,7 @@ if (!root) {
       // A commit beside a copy that is there: an idle copy goes for it, and what is kept free stays free.
       const more = (files: Record<string, string>) => commit("github.com/acme/small", files);
       await m.repos.end("d");
-      const grown = more({ "b.txt": lines, "c.txt": `c${lines}`, "d.txt": `d${lines.slice(0, 5_000_000)}` });
+      const grown = more({ "b.txt": lines, "c.txt": `c${lines}`, "d.txt": `d${lines.slice(0, 1_250_000)}` });
       expect(await m.repos.folder(m.ask("e", grown, of("github.com/acme/small")))).toEqual({ ok: true, base: grown });
       expect(copies(m.repos).map((c) => c.commit)).toEqual([small, grown]);
       const over = more({ "b.txt": `e${lines}`, "c.txt": `f${lines}` });
@@ -539,11 +544,11 @@ if (!root) {
       const thin = commit("github.com/acme/mid", { "a.txt": "", "b.txt": "" });
       expect(await m.repos.folder(m.ask("b", mid, of("github.com/acme/mid")))).toMatchObject({ ok: true });
       await m.repos.end("b");
-      writeFileSync(join(at, "else"), Buffer.alloc(m.repos.used().free - 1024 * 1024, 1));
+      writeFileSync(join(at, "else"), Buffer.alloc(m.repos.used().free - 256 * 1024, 1));
       expect(await m.repos.folder(m.ask("b", thin, of("github.com/acme/mid")))).toEqual({ ok: true, base: thin });
       expect(copies(m.repos)).toEqual([{ commit: thin, whole: true, agents: ["b"] }]);
       await m.repos.end("b");
-    });
+    }, 10);
   }, 30_000);
 
   test("whichever step the disk fills at, idle copies go and it's done once more; with none, it's \"room\" and nothing is left", async () => {
@@ -691,11 +696,11 @@ if (!root) {
     expect(git(m.work("b"), "ls-files").split("\n")).toHaveLength(files + 1);
   }, 30_000);
 
-  /** A disk of 40 MB, for as long as `fn` runs. */
-  async function onDisk(fn: (at: string) => Promise<void>): Promise<void> {
+  /** A disk of `mb` MB, for as long as `fn` runs. */
+  async function onDisk(fn: (at: string) => Promise<void>, mb = 40): Promise<void> {
     const at = mkdtempSync(join(top, "disk-"));
     chmodSync(at, 0o755);
-    await Bun.$`truncate -s 40M ${at}.img && mkfs.ext4 -q -O ^has_journal ${at}.img && mount -o loop ${at}.img ${at}`.quiet();
+    await Bun.$`truncate -s ${mb}M ${at}.img && mkfs.ext4 -q -O ^has_journal ${at}.img && mount -o loop ${at}.img ${at}`.quiet();
     try {
       await fn(at);
     } finally {
