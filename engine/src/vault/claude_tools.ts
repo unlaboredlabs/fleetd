@@ -292,6 +292,13 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["claude_hub_
       updatedBy: refOf(by),
     };
     const missing = await within(out, async (tx) => {
+      if (seals.length === 0) {
+        const now = await accounts.hubApi(tx, true);
+        if (!now) throw new ToolError("invalid", "The workspace has no API key to keep.", "Paste the key: the app seals it to each machine.");
+        if (!held.some((h) => now.sealedOn.some((s) => s.fingerprint === h.fingerprint))) {
+          throw new ToolError("invalid", "The workspace's API key changed while saving the endpoint.", "Save the endpoint again.");
+        }
+      }
       await accounts.putHubApi(tx, api);
       return await missingOn(tx, api.sealedOn);
     });

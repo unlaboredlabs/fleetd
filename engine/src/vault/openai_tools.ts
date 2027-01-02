@@ -16,7 +16,7 @@ import { resumeLater } from "../projects/intro.ts";
 import { signinsChanged } from "../tasks/signed_out.ts";
 import { invalidateServed } from "../projects/models.ts";
 import { sessionCall } from "./node.ts";
-import { type Area, type Caller, outside, type Tx } from "../area.ts";
+import { type Area, type Caller, eventsFirst, outside, type Tx } from "../area.ts";
 import { labelled, REMOVED } from "../seeing.ts";
 import { machineLink } from "../link/area.ts";
 import { refOf } from "../people/store.ts";
@@ -78,6 +78,14 @@ export function keyTools({ provider, name, platform, op, cap, testCaps, read, pu
     if (held.length === 0) throw noneTook(problems);
     const key = { ...(endpoint !== undefined ? { endpoint } : {}), sealedOn: held, updatedAt: isoMs(out.clock.now()), updatedBy: refOf(by) };
     const missing = await within(out, async (tx) => {
+      await eventsFirst(tx);
+      if (seals.length === 0) {
+        const now = await read(tx, true);
+        if (!now) throw new ToolError("invalid", `The workspace has no ${name} key to keep.`, "Paste the key: the app seals it to each machine.");
+        if (!held.some((h) => now.sealedOn.some((s) => s.fingerprint === h.fingerprint))) {
+          throw new ToolError("invalid", `The workspace's ${name} key changed while saving the endpoint.`, "Save the endpoint again.");
+        }
+      }
       await put(tx, key);
       // A task waiting for a sign-in or the key goes on (src/tasks/signed_out.ts).
       await signinsChanged(tx);
