@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import type { Instance } from "../../src/instance.ts";
-import { asked, finishPending } from "../../src/projects/erase.ts";
+import { append } from "../../src/events.ts";
+import { asked, erasedSummary, finishPending } from "../../src/projects/erase.ts";
 import { DELETE_JOB, deleteJob } from "../../src/projects/remove.ts";
 import { STAND_INS } from "../../src/projects/seams.ts";
 import { projectForget } from "../../src/projects/store.ts";
@@ -110,4 +111,43 @@ async function delayedReply(loopFirst: boolean) {
     await deleting;
   }
   await check();
+}
+
+// What is left of an added repo is found as a deleted bot's only by this word on it (a host's count of its leftovers),
+// and the node's own word, with the repo's name, doesn't say it.
+for (const when of ["the loop erases the bot before the delete's job ends", "the delete's job never ends", "its computer is removed"] as const) {
+  test(`an added repo its computer already let go of is told as erased when ${when}`, async () => {
+    const asks: string[] = [];
+    const s = await setup(when.replaceAll(/[^a-z]/g, "").slice(0, 20), async () => void (await gone(["lib", "gone"][asks.push("") - 1]!)));
+    const work = <T>(f: Parameters<typeof whole<T>>[2]) => whole(one.service.db, s.id, f);
+    await work(async (tx) => {
+      for (const [projectId, checkout] of [["gone", "lib"], ["gone", "shared"], ["kept", "shared"]] as const) {
+        await tx`insert into projects (machine_id, project_id, search, last_activity_at, data) values ('devbox', ${checkout}, '', '', ${{ machineId: "devbox", projectId: checkout, title: checkout }}::jsonb) on conflict do nothing`;
+        await tx`insert into repos (machine_id, project_id, name, checkout_machine_id, checkout_project_id, repo_key) values ('devbox', ${projectId}, ${checkout}, 'devbox', ${checkout}, ${`github.com/acme/${checkout}`})`;
+      }
+      await asked(tx, clock, { machineId: "devbox", projectId: "gone" }, { removeWorktrees: false, removeFolder: false, added: ["lib", "shared"] });
+    });
+    // The node's word that it let go of one, and the pass that the bot's sets off.
+    async function gone(projectId: string) {
+      await work(async (tx) => {
+        await projectForget(tx, { machineId: "devbox", projectId });
+        await append(tx, clock, { at: new Date(0).toISOString(), type: "project.removed", machineId: "devbox", projectId, summary: `Bot "${projectId}" on devbox was removed`, data: { title: projectId } });
+      });
+      if (projectId !== "gone") return;
+      await finishPending(work, STAND_INS.erasing);
+      // The instances' own loops may have it instead.
+      await until(async () => (await db.admin`select 1 from project_erases where team_id = ${s.id}`).length === 0 || undefined, "the bot erased");
+    }
+    if (when.startsWith("the loop")) await s.erase();
+    else {
+      await gone("lib");
+      if (when === "its computer is removed") expect((await s.remove()).refused).toBeUndefined();
+      else await gone("gone");
+    }
+    const last = async (projectId: string) =>
+      (await db.admin<{ summary: string }[]>`select data ->> 'summary' as summary from events where team_id = ${s.id} and type = 'project.removed' and project_id = ${projectId} order by seq desc limit 1`)[0]?.summary;
+    expect(await last("lib")).toBe(erasedSummary("devbox"));
+    // The bot that stays has this one.
+    expect(await last("shared")).toBeUndefined();
+  });
 }

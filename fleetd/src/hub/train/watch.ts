@@ -16,7 +16,6 @@
 // show, and after `WATCH_MAX_MS` at most.
 import { prUrl as buildPrUrl } from "../../shared/git_host.ts";
 import type { ProjectRef } from "../../shared/contracts.ts";
-import type { WorkstreamView } from "./host.ts";
 import { logOf } from "./checks.ts";
 import { failedTests, testLeaf } from "./flaky.ts";
 import { type CheckRun, jobOf, TRAIN_CONTEXT, workflowRun } from "./github.ts";
@@ -606,7 +605,11 @@ async function failedCheck(
         t.records.putWatchCheck(repo, sha, name, 0, SKIPPED, now);
         return false;
       }
-      await attachFailure(t, repo, sha, [name], order, w.sinceMs);
+      const knownCommit = t.records.hasFixCommit(repo, sha, order.workstreamId);
+      if (t.records.putFixOrder(repo, name, sha, order.workstreamId, now, w.sinceMs) && !knownCommit) {
+        const line = `${order.workstreamId}: ${name} failed again on ${repo}@${short(sha)}. ${check.html_url ?? ""}`.trimEnd();
+        await t.host.wakeLead(order.projectRef, line, undefined, order.workstreamId);
+      }
       return false;
     }
     if (due) {
@@ -707,15 +710,6 @@ async function repeating(t: Train, w: Watch, check: CheckRun, reran: boolean, ru
     t.warnHourly(["watch.repeating", repo, sha, check.name], message, `train: the log of ${check.name} on ${repo}@${short(sha)} not read for the workflow run it may report; ${reran ? "looked at again next pass" : "run again first"}: ${message}`);
     return reran ? "waits" : undefined;
   }
-}
-
-export async function attachFailure(t: Train, repo: string, sha: string, checks: string[], { projectRef, workstreamId: order }: WorkstreamView, commitMs = t.nowMs()): Promise<void> {
-  const known = t.records.hasFixCommit(repo, sha, order);
-  const now = t.nowMs();
-  const added = checks.filter(check => t.records.putFixOrder(repo, check, sha, order, now, commitMs));
-  if (known || !added.length || t.host.orderBusy(projectRef, order)) return;
-  const line = `${added.join(", ")} failed again on ${repo}@${short(sha)}. Nothing is running in ${order}. Resume the fix there if still needed.`;
-  await t.host.wakeLead(projectRef, line, undefined, order);
 }
 
 /**
