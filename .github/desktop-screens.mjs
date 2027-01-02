@@ -16,13 +16,21 @@ const list = (...args) => {
 
 // Median seconds in five Linux runs, Dec 27–28. Longest first into the
 // lightest shard. Use the complete title and file for Playwright's selector.
-const jobs = Array.from({ length: count }, () => ({ seconds: 0, tests: [] }));
 const seconds = test => times[test.split(" › ").at(-1)] ?? 25;
-for (const test of list().sort((a, b) => seconds(b) - seconds(a))) {
-  const job = jobs.reduce((a, b) => a.seconds <= b.seconds ? a : b);
-  job.tests.push(test);
-  job.seconds += seconds(test);
-}
+const split = (tests, count) => {
+  const jobs = Array.from({ length: count }, () => ({ seconds: 0, tests: [] }));
+  for (const test of tests.sort((a, b) => seconds(b) - seconds(a))) {
+    const job = jobs.reduce((a, b) => a.seconds <= b.seconds ? a : b);
+    job.tests.push(test);
+    job.seconds += seconds(test);
+  }
+  return jobs;
+};
+// Of eight, K and K+4 are the halves of K/4: a pass is kept by quarters (fleetd/scripts/reuse/jobs.ts).
+const quarters = split(list(), 4);
+const halves = quarters.map(({ tests }) => split(tests, 2));
+const jobs = count === 8 ? [0, 1].flatMap(half => halves.map(each => each[half])) : count === 4 ? quarters : undefined;
+if (!jobs) throw Error(`No split in ${count}`);
 const { tests } = jobs[part - 1];
 const file = join(process.env.RUNNER_TEMP, "screens.txt");
 writeFileSync(file, tests.join("\n") + "\n");
