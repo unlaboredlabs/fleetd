@@ -77,7 +77,7 @@ async function room(make: Make, row: Row, pair: Pair, door: Parameters<Plan["sta
     base: make.base,
     state: pair.files.state,
     files: [{ path: pair.work, dir: pair.files.work }, { path: TMP, dir: pair.files.tmp }, ...(keepsHome(pair.work) ? [{ path: HOME, dir: pair.files.home }] : [])],
-    stays: "holds too much for all of it to go along to the computer, so these stay here, and a command that names one runs here. They aren't saved, and are gone once you finish",
+    stays: "holds too much for all of it to go along to the computer, so these stay here, and a command that names one by its full path runs here. They aren't saved, and are gone once you finish",
     // Only empty space makes a file larger than the disk it is on, and sending that takes as long as real bytes.
     fileMost: size.blocks * size.bsize,
     cgroup: pair.command.cgroup,
