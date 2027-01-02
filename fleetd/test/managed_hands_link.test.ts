@@ -1,10 +1,14 @@
 import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import * as fs from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { PassThrough } from "node:stream";
 import { Place } from "../src/managed/hands/place.ts";
+import { agents, type Plan } from "../src/managed/vm/guest/agents.ts";
 import { ends, link, linked } from "../src/managed/vm/guest/link.ts";
+import type { Pairs } from "../src/managed/vm/guest/pairs.ts";
+import type { Files, Pair } from "../src/managed/vm/pair.ts";
 import { Mux, NODE_CHANNELS, type Target } from "../src/node/sandbox/mux.ts";
 import * as operations from "../src/shared/managed/operation.ts";
 import { encode, PROTOCOL, Reader } from "../src/shared/managed/wire.ts";
@@ -212,3 +216,32 @@ for (const cause of ["disk full", "reconnect"]) {
     expect(fs.readdirSync(at.work)).toEqual([]);
   });
 }
+
+linux("the answer to a making says how long its folder took, and is true without one", async () => {
+  const files = {} as Files;
+  const pair = { stands: () => true, doors: { upstream: join(tmpdir(), `up-${process.pid}.sock`) }, async end() {} } as unknown as Pair;
+  const all = { get: () => undefined, make: async (make: { fill?: (files: Files) => Promise<void> }) => (await make.fill?.(files), pair) } as unknown as Pairs;
+  const filled: Files[] = [];
+  const asked = agents(all, async (make) => ({
+    ...({} as Plan),
+    ...(make.folder ? { fill: async (into: Files) => void (await Bun.sleep(30), filled.push(into)) } : {}),
+    stand: async () => ({ open: () => undefined, secrets() {}, async tailnet() {}, joined() {}, async close() {} }),
+  }), () => false);
+  const [ours, theirs] = ends();
+  link(asked).join(theirs);
+  const answers: Record<string, unknown>[] = [];
+  const mux = new Mux(ours, { control: (m) => void answers.push(m), open: () => undefined, closed() {} });
+  cleanup.push(() => mux.close("done"));
+  const make = async (id: number, rest: object) => {
+    mux.control({ id, ask: "make", make: 1, program: "claude", disk: "d", ...rest });
+    while (!answers.some((m) => m.id === id)) await Bun.sleep(1);
+    const answer = answers.find((m) => m.id === id)!;
+    await asked.end({ agent: (rest as { agent: string }).agent, make: 1 });
+    return answer;
+  };
+  const folder = { repo: "github.com/a/b", may: [], commit: "c", into: { branch: "main", commit: "c" } };
+  const { ok } = await make(1, { agent: "a", folder });
+  expect(filled).toEqual([files]);
+  expect((ok as { folderMs: number }).folderMs).toBeGreaterThanOrEqual(25);
+  expect(await make(2, { agent: "b" })).toEqual({ id: 2, ok: true });
+});

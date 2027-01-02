@@ -319,7 +319,7 @@ export async function main(table: Table): Promise<void> {
     space,
     async make(make) {
       try {
-        await asked.make(make);
+        return await asked.make(make);
       } catch (error) {
         // The disk can fill during setup as well. A failed make has already cleared its partial pair.
         if (!diskFull(error)) throw error;
