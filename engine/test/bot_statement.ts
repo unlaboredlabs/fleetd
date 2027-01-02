@@ -7,8 +7,8 @@ import { RULES } from "../src/row_rules.ts";
 /** The ids that are of one thing of one bot's. A computer, a person, a key or a link has rows of many bots. */
 const IDS = new Set(
   `add_id ask_request automation_id batch_n change_id change_n check_id check_task client_request_id comment_id delivery_run_id draft_id from_task from_thread kept_id
-   last_run_id message_id message_n n next_id notified_request order_n origin_thread parent_id patch_id place_id project_id question_id request request_id request_n rides_with run_id session_id
-   span_id steer_id steer_n switch_id task task_id task_n thread thread_id train_order trigger_id wait_id wake_id wake_request watch_id workstream_id write_id`.split(/\s+/),
+   last_run_id message_id message_n n notified_request order_n origin_thread parent_id patch_id place_id project_id question_id request request_id request_n rides_with run_id session_id
+   span_id steer_id steer_n switch_id task task_id task_n thread thread_id trigger_id wait_id wake_id wake_request watch_id workstream_id write_id`.split(/\s+/),
 );
 /** What a row is one of besides its ids: the table's whole key next to the workspace. */
 const KEYS: Record<string, string[]> = {
@@ -40,6 +40,9 @@ const NAMES = new Map(
   }),
 );
 export const ofBots = (table: string): boolean => NAMES.has(table);
+/** A table the scan couldn't read stands as a value (./bot_queries_scan.ts): it may be any, so it is held to what every bot's rows are. */
+const UNREAD = "${}";
+NAMES.set(UNREAD, (column) => IDS.has(column) || /^(?:\w+_)?project_(?:id|key)$/.test(column));
 
 /** An id a row keeps in its data (`data ->> 'taskId'`, `data #>> '{data,changeId}'`), by its name there. */
 const KEPT_ID = /(?:\b\w+\.)?\b\w+(?:::jsonb)?(?: ?-> ?'\w+')* ?(?:->> ?'(\w+)'|#>> ?'\{[\w,]*?(\w+)\}')/g;
@@ -115,10 +118,14 @@ function sidesOf(words: Word[], around?: Scope): Scope[] {
   const holder: Scope = { ...(around ? { around } : {}), commons, uses: [], joined: new Set(), gives: [], where: [], maybe: [], inner: [] };
   if (words[0] === "with") {
     at = words[1] === "recursive" ? 2 : 1;
+    // A `with` of pieces the scan couldn't read, each looked at where it is written, or of no statement at all.
+    const unread = () => { const next = words.findIndex((word, i) => i >= at && VERBS.has(word)); at = next < 0 ? words.length : next; };
     for (;;) {
+      if (words[at + 1] !== "as" && !(Array.isArray(words[at + 1]) && words[at + 2] === "as")) { unread(); break; }
       const common: Common = { name: words[at] as string, scopes: [], named: true, loose: 0, uses: 0 };
       while (words[at] !== "as") at++;
-      while (!Array.isArray(words[at])) at++;
+      while (at < words.length && !Array.isArray(words[at])) at++;
+      if (at === words.length) break;
       // One that goes on from itself is named as its first part is.
       if (words[1] === "recursive") commons.push(common);
       common.scopes = scopesOf(words[at++] as Word[], holder);

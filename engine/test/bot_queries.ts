@@ -18,7 +18,7 @@ import { ofBots, plain, unnamed } from "./bot_statement.ts";
 export const ENGINE = join(import.meta.dir, "..");
 
 /** Whether `text` changes rows that are each a bot's. */
-export const writes = (text: string): boolean => [...plain(text).matchAll(/\b(?:insert into|delete from|update)(?: only)? ([a-z_]\w*)/g)].some((m) => ofBots(m[1]!));
+export const writes = (text: string): boolean => [...plain(text).matchAll(/\b(?:insert into|delete from|update)(?: only)? ([a-z_]\w*|\$\{\})/g)].some((m) => ofBots(m[1]!));
 
 /** Whether `text` counts rows: `count(…)`, or whether there are more than so many. */
 export const counts = (text: string): boolean => /\bcount\(|\boffset (?:\d+|\$\{\}|\$\d+) limit 1\b/.test(plain(text));
@@ -57,14 +57,14 @@ export function placeAt(file: string, line: number): Place {
   const outer = startsAt(line - 1, OUTER);
   if (outer < 0) return { file, name: "", comments: "" };
   let name = lines[outer]!.match(OUTER)![1]!;
-  const comments = commentsAbove(outer);
   const end = endsBefore(outer + 1, OUTER);
   const holder = /^(?:export )?class /.test(lines[outer]!) || (/[{(]$/.test(lines[outer]!) && !/=> ?[{(]$|function/.test(lines[outer]!) && / = /.test(lines[outer]!));
   const member = holder ? startsAt(line - 1, MEMBER, outer + 1) : -1;
-  if (member < 0) return { file, name, comments: [...comments, ...inside(outer, end)].join("\n") };
-  name += `.${lines[member]!.match(MEMBER)![1]}`;
-  comments.push(...commentsAbove(member), ...inside(member, Math.min(endsBefore(member + 1, MEMBER), end)));
-  return { file, name, comments: comments.join("\n") };
+  // What stands above an object or a class covers none of its members.
+  const at = member < 0 ? outer : member;
+  if (member >= 0) name += `.${lines[member]!.match(MEMBER)![1]}`;
+  const own = holder && member < 0 ? [] : [...commentsAbove(at), ...inside(at, member < 0 ? end : Math.min(endsBefore(member + 1, MEMBER), end))];
+  return { file, name, comments: own.join("\n") };
 }
 
 /**

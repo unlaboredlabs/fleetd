@@ -1,23 +1,23 @@
-// Every statement in src/ on rows that each belong to a bot, as the code has it: for the places no test runs
+// Every statement in src/ on rows that each belong to a bot and that says of which nowhere, for the places no test runs
 // (bot_queries.test.ts). What is put into a statement is followed where the code says it, a constant or a function that
 // gives a piece of SQL; anything else stands as a value.
 import { dirname, join, relative } from "node:path";
 import { Glob } from "bun";
 import ts from "../../fleetd/node_modules/typescript";
 import { ENGINE } from "./bot_queries.ts";
-import { ofBots } from "./bot_statement.ts";
+import { unnamed } from "./bot_statement.ts";
 
 /** `texts`: what it can be, one for each choice among its pieces. */
 export type Query = { file: string; line: number; texts: string[]; everyBot: boolean };
 
 const CHOICES = 16;
 const VALUE = "${}";
-const TABLES = /\b(?:from|join|update|into|using)\s+(?:only\s+)?"?([a-z_]\w*)/gi;
+const STATEMENT = /\b(?:select|insert into|delete from|update\s[^;]{1,80}?\sset)\b/i;
 
 const sources = new Map<string, ts.SourceFile | undefined>();
-async function load(): Promise<ts.SourceFile[]> {
+async function load(files: Iterable<string>): Promise<ts.SourceFile[]> {
   const all: ts.SourceFile[] = [];
-  for (const file of new Glob("src/**/*.ts").scanSync({ cwd: ENGINE, followSymlinks: true })) {
+  for (const file of files) {
     const source = ts.createSourceFile(file, await Bun.file(join(ENGINE, file)).text(), ts.ScriptTarget.Latest, true);
     sources.set(file, source);
     all.push(source);
@@ -139,15 +139,16 @@ function forEvery(node: ts.Node): boolean {
   return false;
 }
 
-export async function queries(): Promise<Query[]> {
+/** The statements in `files` that leave a bot's rows unnamed, or those of a table that can't be read here: it may be a bot's. */
+export async function queries(files: Iterable<string> = new Glob("src/**/*.ts").scanSync({ cwd: ENGINE, followSymlinks: true })): Promise<Query[]> {
   const found: { node: ts.Node; query: Query }[] = [];
-  for (const source of await load()) {
+  for (const source of await load(files)) {
     const visit = (node: ts.Node): void => {
       const literal = ts.isTaggedTemplateExpression(node) ? node.template : ts.isStringLiteral(node) || ts.isTemplateExpression(node) || ts.isNoSubstitutionTemplateLiteral(node) ? node : undefined;
       const own = literal?.getText() ?? "";
       if (literal && !(ts.isTaggedTemplateExpression(node.parent) && node.parent.template === node) && /\b(select|insert into|update|delete from)\b/i.test(own)) {
         const texts = ts.isStringLiteral(literal) ? [literal.text] : written(literal as ts.TemplateLiteral, NOTHING, !ts.isTaggedTemplateExpression(node));
-        if (texts.some((text) => /\b(select|insert into|delete from|update \w+ set)\b/i.test(text) && [...text.matchAll(TABLES)].some((m) => ofBots(m[1]!.toLowerCase())))) {
+        if (texts.some((text) => STATEMENT.test(text) && unnamed(text).length > 0)) {
           const line = source.getLineAndCharacterOfPosition(node.getStart()).line + 1;
           found.push({ node, query: { file: source.fileName, line, texts, everyBot: forEvery(node) } });
         }

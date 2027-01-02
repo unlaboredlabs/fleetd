@@ -115,6 +115,7 @@ type At = Pick<Kept, "checkout" | "order" | "access">;
 const ACCESSES: RepoAccess[] = ["write", "read"];
 /** The table an access's records are rows of. */
 const tableOf = (tx: Tx, access: RepoAccess) => tx(access === "read" ? "github_order_read_tokens" : "github_order_tokens");
+/** Only what the asker sees: the sweep sees every bot's, and an agent that asks for a token has just had its own recorded. */
 const anyOut = async (tx: Tx) => (await tx`select 1 from github_order_tokens union all select 1 from github_order_read_tokens limit 1`).length > 0;
 
 async function ensureSweep(tx: Tx): Promise<void> {
@@ -135,12 +136,12 @@ async function forget(tx: Tx, { checkout, order, access }: At): Promise<void> {
   await tx`delete from ${tableOf(tx, access)} where workstream_id = ${order} and checkout_machine_id = ${checkout.machineId} and checkout_project_id = ${checkout.projectId}`;
 }
 
-/** Every order's delivered token: each order's writer's before its read one. */
-export async function keptAll(tx: Tx): Promise<Kept[]> {
+/** Every order's delivered token, or that of `order` alone: each order's writer's before its read one. */
+export async function keptAll(tx: Tx, order?: string): Promise<Kept[]> {
   const out: Kept[] = [];
   for (const access of ACCESSES) {
     const rows = await tx<KeptRow[]>`select machine_id, project_id, workstream_id, checkout_machine_id, checkout_project_id, repo_id, repo_scope, person_id, expires_ms, margin_ms, blocked
-      from ${tableOf(tx, access)} order by workstream_id, checkout_machine_id, checkout_project_id`;
+      from ${tableOf(tx, access)} ${order === undefined ? tx`` : tx`where workstream_id = ${order}`} order by workstream_id, checkout_machine_id, checkout_project_id`;
     out.push(...rows.map((row) => keptOf(row, access)));
   }
   return out;
@@ -712,7 +713,7 @@ export type RenewedNow = { renewed: "yes" | "no"; problem?: string };
  * never carried on as the App).
  */
 export async function renewNow(deps: Deps, service: Service, team: string, order: string, machine: string): Promise<RenewedNow> {
-  const here = (await service.db.transaction(team, keptAll)).filter((k) => k.order === order && k.checkout.machineId === machine);
+  const here = (await service.db.transaction(team, (tx) => keptAll(tx, order))).filter((k) => k.checkout.machineId === machine);
   if (here.length === 0) return { renewed: "no", problem: "the workspace hands this order no GitHub token on this machine" };
   const problems: string[] = [];
   let renewed = false;

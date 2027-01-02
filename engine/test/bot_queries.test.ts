@@ -49,9 +49,9 @@ const LISTED: Record<string, Record<string, string>> = {
     "github/issue_rows.ts": "botFor get",
     "github/owned.ts": "ownersBot tellBots",
     "github/people.ts": "forgetPerson",
-    "github/sessions.ts": "anyOut",
+    "github/sessions.ts": "keptAll",
     "github/webhook.ts": "webhookRoute",
-    "hosts/order_tokens.ts": "due forgetPerson holding",
+    "hosts/order_tokens.ts": "due forgetPerson holding keptAll",
     "hosts/rows.ts": "ticking",
     "hosts/webhook.ts": "act",
     "leads/back.ts": "onBack",
@@ -65,7 +65,7 @@ const LISTED: Record<string, Record<string, string>> = {
     "leads/runs_on.ts": "botOfThread",
     "leads/steer.ts": "checkPendingAcks sweep",
     "machines/bring.ts": "onIt",
-    "machines/forget.ts": "forget",
+    "machines/forget.ts": "forget oneStatement",
     "machines/guests.ts": "guests guestsOn",
     "machines/mac_ended.ts": "drainMacEnds eligible",
     "machines/move.ts": "moveBots",
@@ -147,7 +147,7 @@ const LISTED: Record<string, Record<string, string>> = {
     "train/watch.ts": "baseOfWatch basePrTarget endWatch watches",
     "train/watched.ts": "endWatching",
     "transfer/export.ts": "pageQuery recordingsOf smallRows writeExport",
-    "transfer/import.ts": "HOLDS_SQL followFromHead importTeam loadHistory numberedPast placePassed relabel",
+    "transfer/import.ts": "HOLDS_SQL copyTable countersOf emptyUndone followFromHead importTeam loadHistory numberedPast placePassed relabel undoMove",
     "transfer/private.ts": "leftOutLines",
     "transfer/recordings.ts": "wanted",
     "vault/carried.ts": "forgetCarried plan",
@@ -168,6 +168,10 @@ const LISTED: Record<string, Record<string, string>> = {
     "train/council.ts": "verdictRows",
     "train/records.ts": "currentWriter",
     "vault/store.ts": "select",
+  },
+  "its table, which this test can't read, has no bot's rows: the workspace's model accounts, and the file a move brings": {
+    "transfer/import.ts": "batchesOf",
+    "vault/account_stop.ts": "merge",
   },
   "a repo it doesn't find only gets a token of its own, as any repo no bot has": {
     "hosts/tokens.ts": "known",
@@ -224,9 +228,34 @@ test("a statement names its bot by a value for it, or by the id of one row; thro
     ["select data from tasks where task_id = ${} union all select data from tasks", "tasks"],
     ["update machine_links set events_seq = (select coalesce(max(seq), 0) from events) where link_id = ${}", "events"],
     ["select 1 from tasks where task_id = ${} or state = 'x'", "tasks"],
+    // A table that can't be read here, which may be any.
+    ["select repo from ${} order by repo", "${}"],
+    ["select 1 from people p, ${} x where p.name = ${}", "${}"],
+    ["update ${} set data = ${}", "${}"],
     ["select 1 from tasks t left join changes c on c.task_id = t.task_id and c.change_id = ${}", "tasks"],
     ["select 1 from tasks t where not exists (select 1 from changes c where c.task_id = t.task_id and c.change_id = ${})", "tasks"],
   ] as const) expect([says, unnamed(says)]).toEqual([says, expect.arrayContaining([table])]);
+});
+
+test("a statement whose table can't be read here is found too, unless it names its bot", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "tables-"));
+  try {
+    const lines = [
+      'const tableOf = (tx, access) => tx(access === "read" ? "order_read_tokens" : "order_tokens");',
+      "const all = (tx, access) => tx`select person_id from ${tableOf(tx, access)}`;",
+      "const ofOrder = (tx, access, order) => tx`select person_id from ${tableOf(tx, access)} where workstream_id = ${order}`;",
+      "const sources = (tx, table) => { const source = tx(table); return tx`select repo from ${source}`; };",
+      "const cleared = (tx, table) => tx`update ${tx(table)} set blocked = 0`;",
+    ];
+    writeFileSync(join(dir, "a.ts"), lines.join("\n"));
+    expect((await queries([relative(ENGINE, join(dir, "a.ts"))])).map(({ line, texts }) => [line, texts])).toEqual([
+      [2, ["select person_id from ${}"]],
+      [4, ["select repo from ${}"]],
+      [5, ["update ${} set blocked = 0"]],
+    ]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
 });
 
 test("a mark needs its reason, covers a count only where it says so, and never a write", () => {
@@ -236,20 +265,22 @@ test("a mark needs its reason, covers a count only where it says so, and never a
   expect(all("// Only what the asker sees, counts too: their own board.")).toEqual([true, true, false]);
   expect(all("// Only what the asker sees")).toEqual([false, false, false]);
   expect(all("// Their own board.")).toEqual([false, false, false]);
+  expect(marked(at("// Only what the asker sees: their own board."), "delete from ${}")).toBe(false);
 });
 
-test("a mark covers its own function or member alone: not the one before it, nor a whole file", async () => {
+test("a mark covers its own function or member alone: not the one before it, nor a whole file, object or class", async () => {
   const MARK = "only what the asker sees: their own board.";
   const dir = mkdtempSync(join(tmpdir(), "marks-"));
   try {
     const lines = [
       `// This file reads ${MARK}`, "", "const first = () => {", "  ask();", "};", "",
       `/** Reads ${MARK} */`, "const second = () => {", "  ask();", "};", "",
-      "export const tools = {", "  one() {", "    ask();", "  },", `  // Reads ${MARK}`, "  two() {", "    ask();", "  },", "  three() {", `    // Reads ${MARK}`, "    ask();", "  },", "};",
+      `/** Each reads ${MARK} */`, "export const tools = {", "  one() {", "    ask();", "  },", `  // Reads ${MARK}`, "  two() {", "    ask();", "  },", "  three() {", `    // Reads ${MARK}`, "    ask();", "  },", "};", "",
+      `// Each reads ${MARK}`, "export class Board {", "  own() {", "    ask();", "  }", "}",
     ];
     writeFileSync(join(dir, "a.ts"), lines.join("\n"));
     const asks = lines.flatMap((line, i) => line.trim() === "ask();" ? [placeAt(relative(ENGINE, join(dir, "a.ts")), i + 1)] : []);
-    expect(asks.map((place) => [place.name, marked(place, "select data from tasks")])).toEqual([["first", false], ["second", true], ["tools.one", false], ["tools.two", true], ["tools.three", true]]);
+    expect(asks.map((place) => [place.name, marked(place, "select data from tasks")])).toEqual([["first", false], ["second", true], ["tools.one", false], ["tools.two", true], ["tools.three", true], ["Board.own", false]]);
   } finally {
     rmSync(dir, { recursive: true });
   }

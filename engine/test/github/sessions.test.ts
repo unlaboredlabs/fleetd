@@ -21,6 +21,7 @@ import { OPS } from "../../src/leads/calls.ts";
 import { deliverAtLaunch, drainPasses, keptAll, refusal, renew, renewNow, TOKENS_JOB } from "../../src/github/sessions.ts";
 import type { Instance } from "../../src/instance.ts";
 import { open, seal } from "../../src/vault/team_keys.ts";
+import { byBot, viewing } from "../../src/viewer.ts";
 import { database, instance, limitBot, mcpClient, project, type TestDb, team, stopWith } from "../harness.ts";
 
 import { bound, type StandIn, standIn, githubPerson } from "./standin.ts";
@@ -499,7 +500,8 @@ test("an agent whose push found its order's token a placeholder asks, and the ma
   gh.installs = [{ id: 11, account: "acme", all: true, repos: ["acme/web"] }];
   await owner.call("github_app_test");
   now += 60_000;
-  expect(await renewNow(deps, at(two), a, asks.workstreamId, "m1")).toEqual({ renewed: "yes" });
+  // Asked as its bot, which sees no limited one: it reads its own order's tokens alone.
+  expect(await viewing(byBot(asks.projectRef), () => renewNow(deps, at(two), a, asks.workstreamId, "m1"))).toEqual({ renewed: "yes" });
   const got = of(asks);
   expect(got).toStartWith("ghs_");
   expect(gh.scoped.get(got!)).toEqual(["web"]);
