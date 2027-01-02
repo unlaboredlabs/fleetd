@@ -79,6 +79,33 @@ test("a check that fails on main and on its re-run opens one fix order, and is n
   expect(k.train.mainCiNote(REPO)).toBe("`ios sessions` is red on main, fix in progress");
 });
 
+test("the scheduled workflow owns repeat failures across restarts and changing jobs, until a green night", async () => {
+  const k = kit();
+  const sha = k.gh.headOf("main")!;
+  const runs: Awaited<ReturnType<Train["github"]["scheduledRuns"]>> = [];
+  const night = async (id: number, conclusion: string, workflow_id = 42) => {
+    const train = k.restarted();
+    train.records.ensureTrain(REPO, PROJECT, k.clock.ms);
+    const html_url = `https://github.com/${REPO}/actions/runs/${id}`;
+    if (runs[0]?.id !== id) runs.unshift({ id, workflow_id, conclusion, head_sha: sha, updated_at: new Date(k.clock.ms).toISOString(), html_url });
+    train.github.scheduledRuns = async () => runs;
+    train.github.runJobs = async () => [{ name: id === 1 ? "one" : "two", conclusion }];
+    await step(k, train);
+    return html_url;
+  };
+  await night(1, "failure");
+  const link = await night(2, "failure");
+  await night(2, "failure");
+  expect(k.host.orders).toHaveLength(1);
+  expect(k.host.wakes.filter(line => line.includes(link) && line.includes("two"))).toHaveLength(1);
+  await night(3, "success");
+  expect(k.host.closedOrders.size).toBe(0);
+  await night(4, "failure");
+  expect(k.host.orders).toHaveLength(2);
+  await night(5, "failure", 43);
+  expect(k.host.orders).toHaveLength(3);
+});
+
 // --- Stacked PRs merged into another open PR's branch open no fix order; they tell that PR's writer instead ---
 
 function watchEarlierMerge(k: Kit, number: number, base: string): string {

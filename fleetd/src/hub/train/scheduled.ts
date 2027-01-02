@@ -1,14 +1,13 @@
 // Scheduled runs on the base. A workflow a schedule starts checks what pull
 // requests don't, long after their merge. When the newest finished scheduled run of a workflow on the base failed, a
 // fix order opens for the project's lead: it names the failed jobs, the run's link and the commits since that
-// workflow's last green scheduled run. One failure opens one order; only a run that finished in the last day counts.
+// workflow's last green scheduled run. Each red night until the next green wakes that order's lead once.
 import type { ProjectRef } from "../../shared/contracts.ts";
 import type { WorkflowRun } from "./github.ts";
 import { hostApi, supported } from "./host_api.ts";
 import { short } from "./rules.ts";
 import { parseMs } from "./seams.ts";
 import type { Train } from "./service.ts";
-import { attachFailure } from "./watch.ts";
 
 const SCHEDULED_EVERY_MS = 10 * 60_000;
 const SCHEDULED_RECENT_MS = 24 * 60 * 60_000;
@@ -105,19 +104,22 @@ async function scheduledFixOrder(
 ): Promise<boolean> {
   const now = t.nowMs();
   const sha = run.head_sha.toLowerCase();
-  const known = jobs.map(job => ({ job, fix: t.records.fixOrder(repo, job) }));
-  if (known.every(({ fix }) => fix?.sha === sha)) return true;
-  const owners = new Set(known.map(({ fix }) => fix?.order));
-  const open = [...owners].flatMap(id => {
-    const order = id && t.host.workstream(id);
-    return order && order.open ? [order] : [];
-  });
-  for (const order of open) {
-    const owned = open.length === 1 ? jobs : known.filter(({ fix }) => fix?.order === order.workstreamId).map(({ job }) => job);
-    await attachFailure(t, repo, sha, owned, order);
+  // Shards can change between nights and two nights can test the same commit. Remember each run
+  // across hub restarts, separately from push checks.
+  const workflow = `scheduled:${run.workflow_id}:`;
+  const check = `${workflow}${run.id}`;
+  if (t.records.fixOrderAt(repo, check, sha)) return true;
+  const last = t.records.fixOrders(repo).findLast(row => row.checkName.startsWith(workflow));
+  const passed = green?.updated_at && parseMs(green.updated_at);
+  if (last && (!passed || passed <= last.atMs)) {
+    const order = t.host.workstream(last.workstreamId);
+    if (order?.open) {
+      const line = `${order.workstreamId}: ${run.name ?? "Scheduled run"} failed again on ${repo}@${short(sha)} in ${jobs.join(", ")}. ${run.html_url}`;
+      await t.host.wakeLead(order.projectRef, line, undefined, order.workstreamId);
+      t.records.putFixOrder(repo, check, sha, order.workstreamId, now);
+      return true;
+    }
   }
-  jobs = jobs.filter(job => t.records.fixOrderAt(repo, job, sha) === undefined);
-  if (!jobs.length) return true;
   let commits;
   if (green && green.head_sha.toLowerCase() !== run.head_sha.toLowerCase()) {
     try {
@@ -129,7 +131,7 @@ async function scheduledFixOrder(
   try {
     const order = await t.host.openOrder(projectRef, scheduledOrderText(base, run, jobs, green, commits), `train-scheduled:${repo}:${run.id}`);
     console.info(`train: a scheduled run failed (${repo} run ${run.id}); fix order ${order} opened`);
-    for (const job of jobs) t.records.putFixOrder(repo, job, sha, order, now);
+    t.records.putFixOrder(repo, check, sha, order, now);
     return true;
   } catch (error) {
     t.warnHourly([`train: fix order not opened for ${repo} run ${run.id}; tried again next pass`], (error as Error).message, `train: fix order not opened for ${repo} run ${run.id}; tried again next pass: ${(error as Error).message}`);

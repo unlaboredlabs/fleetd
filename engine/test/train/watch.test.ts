@@ -402,6 +402,58 @@ ownTest("a check that fails on main after the train's merge is re-run once, then
   expect(await orders(b)).toEqual([]);
 });
 
+/** A held PR counts as work still under way on the order. */
+async function holdFix(team: string, order: string, pr: number) {
+  const change = { changeId: `X${pr}`, workstreamId: order, projectRef: at[team]!.projectRef, state: "ready", prNumber: pr, repo: "acme/other" };
+  await asTeam(team, tx => tx`insert into changes (n, repo, pr_number, state, machine_id, project_id, train_order, data)
+    values (${pr}, 'acme/other', ${pr}, 'ready', 'm1', 'p1', ${pr}, ${change}::jsonb)`);
+}
+
+ownTest("Isolation, deep: green separates two failures even with a fix held, then each red night wakes the new order once", async ({ a, time }) => {
+  const h = hubOf(a);
+  time.ms = Date.parse("2026-12-29T09:00:00Z");
+  await watchBase(a);
+  await settle(a);
+  const shard = (n: number) => `isolation (one more limited bot, tests ${n}/6)`;
+  const night = async (id: number, head_sha: string, updated_at: string, red: number[]) => {
+    const html_url = `https://github.com/${REPO}/actions/runs/${id}`;
+    h.scheduled.unshift({ id, workflow_id: 442009037, name: "Isolation, deep", path: ".github/workflows/isolation.yml",
+      head_sha, updated_at, html_url, status: "completed", conclusion: red.length ? "failure" : "success" });
+    h.jobs.set(id, [1, 2, 3, 4, 5, 6].map(n => ({ name: shard(n), conclusion: red.includes(n) ? "failure" : "success" })));
+    time.ms = Date.parse(updated_at);
+    await pass(time, [a]);
+    await flush(a);
+    await pass(time, [a], 11);
+    await flush(a);
+    return html_url;
+  };
+
+  await night(52495998422, "1c2d66252df5fb24c547c3b63f70cd22d2e80324", "2026-12-29T10:10:44Z", [3, 4, 6]);
+  const first = (await orders(a))[0]!;
+  await holdFix(a, first.id, 3739);
+  await night(52724556800, "dabd398718c9a6bea0919534039295cf6585c0bb", "2026-12-30T10:05:26Z", []);
+  expect((await asTeam(a, tx => HOST.workstream(tx, first.id)))?.open).toBe(true);
+
+  const again = await night(52942573823, "6277cee2acfaaf9f5230bc0f2ecaa426eb301461", "2026-12-31T10:08:45Z", [2, 3, 1, 5]);
+  const opened = await orders(a);
+  expect(opened).toHaveLength(2);
+  const second = opened[1]!;
+  expect(second.text).toContain(again);
+  expect(second.text).toContain(shard(5));
+  expect(await intents(a)).toContain(second.id);
+  await holdFix(a, second.id, 3740);
+
+  const repeat = await night(53123579527, "10826cb49983bc149186aff5d324f5a9b3971176", "2027-01-01T10:24:02Z", [1, 3]);
+  expect(await orders(a)).toHaveLength(2);
+  const notices = h.messagesToLead!.filter(text => text.includes(repeat));
+  expect(notices).toHaveLength(1);
+  for (const part of [second.id, shard(1), shard(3)]) expect(notices[0]).toContain(part);
+  // A different shard, even on the same commit, still belongs to this workflow's open order.
+  const next = await night(53123579528, h.scheduled[0]!.head_sha, "2027-01-02T10:24:02Z", [6]);
+  expect(await orders(a)).toHaveLength(2);
+  expect(h.messagesToLead!.filter(text => text.includes(next) && text.includes(second.id))).toHaveLength(1);
+});
+
 /** The team's fix order for `ios`, open: a merged commit's `ios` failed, and failed again when the watch re-ran it. */
 async function iosOrder(t: string, time: { ms: number }): Promise<void> {
   const h = hubOf(t);
@@ -418,6 +470,7 @@ async function iosOrder(t: string, time: { ms: number }): Promise<void> {
 
 ownTest("the same check failing on a later merge while its order is open is that order's: nothing new opens, nothing is re-run", async ({ a, time }) => {
   await iosOrder(a, time);
+  await holdFix(a, (await orders(a))[0]!.id, 3739);
   const h = hubOf(a);
   const merged = sha("c", 2);
   await mergedOutsideTheStep(a, 2, merged);
@@ -428,6 +481,8 @@ ownTest("the same check failing on a later merge while its order is open is that
   await pass(time, [a]);
   expect(await orders(a)).toHaveLength(1);
   expect(h.reruns).toHaveLength(reruns);
+  await flush(a);
+  expect(h.messagesToLead!.filter(text => text.includes("actions/runs/60/job/60"))).toHaveLength(1);
   const [row] = await db.admin<{ workstream_id: string }[]>`select workstream_id from train_fix_orders where team_id = ${a} and sha = ${merged}`;
   expect(row?.workstream_id).toBe((await orders(a))[0]!.id);
   h.runs.set("main", [job(10, 60, "unit", "success", merged), job(61, 61, "ios", "success", merged)]);

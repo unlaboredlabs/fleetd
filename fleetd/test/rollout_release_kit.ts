@@ -29,6 +29,19 @@ const crossed = (at) => {
   copyFileSync(cross, join(at, "rollout.signed"));
   rmSync(cross);
 };
+// GH_LANDS=<dir>: another run's whole write (the files in <dir>) lands in the middle of this run's, once: right after
+// this one first reads rollout.signed or, by GH_LANDS_AT, once its own new one is up beside the old ("sent"), or as it
+// takes the old one's name away ("named").
+const landed = (at, when) => {
+  const lands = process.env.GH_LANDS;
+  if (!lands || !existsSync(lands) || (process.env.GH_LANDS_AT ?? "read") !== when) return;
+  for (const f of readdirSync(lands)) {
+    // A file of its own, as each upload is on GitHub: the one it replaces keeps its address under another name.
+    if (existsSync(join(at, f))) renameSync(join(at, f), join(at, "old-20200101T000000Z-1-" + f));
+    copyFileSync(join(lands, f), join(at, f));
+  }
+  rmSync(lands, { recursive: true });
+};
 if (group === "api") {
   const [, , , , method, address, , name] = process.argv;
   const [at, id] = address.split("/#");
@@ -37,8 +50,9 @@ if (group === "api") {
   if (method === "DELETE") rmSync(join(at, file));
   else {
     const to = name.slice("name=".length);
+    if (to.startsWith("old-") && file === "rollout.signed") landed(at, "named");
     if (existsSync(join(at, to))) fail("HTTP 422: Validation Failed, already_exists");
-    renameSync(join(at, file), join(at, to));
+    renameSync(join(at, readdirSync(at).find((n) => String(statSync(join(at, n)).ino) === id)), join(at, to));
     if (to === "rollout.json") crossed(at);
   }
   process.exit(0);
@@ -82,17 +96,20 @@ if (cmd === "view") {
   if (!existsSync(join(dir, name))) fail("no assets match the file pattern");
   mkdirSync(flag("-D"), { recursive: true });
   copyFileSync(join(dir, name), join(flag("-D"), name));
-  // GH_LANDS=<dir>: another run's whole write (the files in <dir>) lands right after this one first reads
-  // rollout.signed, once.
-  const lands = process.env.GH_LANDS;
-  if (lands && name === "rollout.signed" && existsSync(lands)) {
-    for (const f of readdirSync(lands)) copyFileSync(join(lands, f), join(dir, f));
-    rmSync(lands, { recursive: true });
-  }
+  if (name === "rollout.signed") landed(dir, "read");
 } else if (cmd === "upload") {
   if (!existsSync(dir)) fail("release not found");
   for (const f of rest.filter((a) => !a.startsWith("--"))) copyFileSync(f, join(dir, basename(f)));
   if (rest.some((f) => basename(f) === "rollout.json")) crossed(dir);
+  if (rest.some((f) => basename(f).endsWith("-rollout.signed"))) landed(dir, "sent");
+  // GH_ALWAYS=<dir>: another run's rollout.signed is there before each of this run's, one of that directory's two in turn.
+  const turns = process.env.GH_ALWAYS;
+  if (turns && rest.some((f) => basename(f).endsWith("-rollout.signed"))) {
+    const is = readFileSync(join(dir, "rollout.signed"));
+    const next = readdirSync(turns).map((f) => readFileSync(join(turns, f))).find((f) => !f.equals(is));
+    rmSync(join(dir, "rollout.signed"));
+    writeFileSync(join(dir, "rollout.signed"), next);
+  }
 } else if (cmd === "edit") {
   writeFileSync(join(dir, ".notes"), flag("--notes") ?? "");
 } else if (cmd === "create") {

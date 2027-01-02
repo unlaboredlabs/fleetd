@@ -86,6 +86,7 @@ const store = Store.empty();
 
 // The trace is Linux's own (trace.c), as every job that keeps results is.
 const test = process.platform === "linux" ? bunTest : bunTest.skip;
+// Compiles trace.c (cc -O2) and runs a traced test; cold CI runners take over 3 s and have hit Bun's 5 s hook default.
 beforeAll(async () => {
   if (process.platform !== "linux") return;
   for (const [path, text] of Object.entries(FILES)) put(base, path, text);
@@ -98,7 +99,7 @@ beforeAll(async () => {
   ran = first.ran;
   read = first.read.inputs;
   store.add({ test: TEST, setting: where(base, "tests", CI), passed: true, inputs: read, hash: (await Tree.read(base)).hash(read) }, Date.now());
-});
+}, 30_000);
 afterAll(() => rmSync(box, { recursive: true, force: true }));
 
 const holds = async (change: (repo: string) => void, env = CI, bun?: string) => {

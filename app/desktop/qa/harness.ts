@@ -80,7 +80,7 @@ async function launchElectron(options: Parameters<typeof electron.launch>[0], at
 export async function launch(
   fixture: FixtureName | undefined,
   main = appMain,
-  { realClock = false, trace = false, userData: kept }: { realClock?: boolean; trace?: boolean; userData?: string } = {},
+  { realClock = false, trace = false, userData: kept, softwareCompositing = false }: { realClock?: boolean; trace?: boolean; userData?: string; softwareCompositing?: boolean } = {},
 ): Promise<Launched> {
   if (!existsSync(main)) throw new Error(`${main} is missing: run \`pnpm qa:build\` in app/desktop first.`);
   const meta = fixture === undefined ? {} : fixtureMeta(path.join(fixturesDir, `${fixture}.json`));
@@ -111,6 +111,7 @@ export async function launch(
     // WebGL on the CPU, for the screens that show a phone in 3D (DeviceStage): a box with no graphics card has none
     // otherwise. The app sees a software renderer and starts such a phone flat, as on any machine without one.
     args.push("--use-angle=swiftshader", "--enable-unsafe-swiftshader");
+    if (softwareCompositing) args.push("--disable-gpu-compositing");
   }
   const app = await launchElectron({ args, env, cwd: desktopDir, timeout: 30_000 });
   const page = await app.firstWindow();

@@ -4,7 +4,7 @@ import { landingCases, pullRequestRules, type Landing, type Setup } from "fleetd
 import { CI_RUNNING_TIMEOUT_MS, CI_TIMED_OUT } from "fleetd/hub/train/notes";
 import type { Change, PrGetOutput, PrHoldOutput, PrOpenOnHostOutput, PrWithdrawOutput } from "fleetd/contracts";
 import { changeLabel, isOwn, prUrl } from "fleetd/shared/git_host";
-import { database, type TestDb } from "../harness.ts";
+import { database, limitBot, type TestDb } from "../harness.ts";
 import { GithubError } from "../../src/github/index.ts";
 import { GithubUnavailable } from "../../src/train/host.ts";
 import { landBranch } from "../../src/train/own_host.ts";
@@ -516,6 +516,31 @@ for (const required of [true, false]) {
     await checkDirect(w, change);
   });
 }
+
+trainCase("a limited bot's optional skip without times waits its two minutes too, then fails", async (w, start) => {
+  w.host.requires = [];
+  const checks = w.host.github.checks;
+  w.host.github.checks = async (...args) => {
+    const reports = await checks(...args);
+    return { ...reports, runs: reports.runs.map(({ started_at: _, completed_at: __, ...run }) => run) };
+  };
+  await w.write("agent-skip", { SKIP: "skipped\n" });
+  const id = await w.direct("agent-skip", "Skipped");
+  await w.until(async () => (await w.change(id)).state === "ci");
+  // From here only the service's own jobs act on the change: nobody else may see its bot.
+  await limitBot(db, w.teamId, { machineId: "m1", projectId: "p1" }, []);
+  const since = async () => (await db.admin<{ since_ms: string }[]>`select since_ms from train_waits
+    where team_id = ${w.teamId} and change_id = ${id} and kind = 'all_skipped'`)[0]?.since_ms;
+  await w.until(async () => (await since()) !== undefined);
+  const first = Number(await since());
+  await w.until(async () => ["ci_failed", "merged"].includes((await w.change(id)).state));
+  const change = await w.change(id);
+  expect(change.state).toBe("ci_failed");
+  expect(change.lastError).toContain("(skipped)");
+  expect(w.now() - first).toBeGreaterThanOrEqual(120_000);
+  expect(w.now() - first).toBeLessThan(180_000);
+  expect(await w.host.tip("main")).toBe(start);
+});
 
 trainCase("a writer following earlier PR instructions after a flip still lands through that PR", async (w, start) => {
   expect(await w.landing()).toEqual({ [w.host.repo]: "pull_requests" });
