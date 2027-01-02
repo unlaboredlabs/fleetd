@@ -117,6 +117,7 @@ import { killOrphans, killRecorded } from "./proc.ts";
 import { briefNote, compileCacheEnv, jobsEnv } from "./share.ts";
 import * as leadOnly from "../lead_only.ts";
 import { hookCommand as paceHook } from "../monitor_pace.ts";
+import { refusedHook } from "../runner/claude_spec.ts";
 import { CLOSED_TEXT } from "../runner/host/acp.ts";
 import {
   FOLDER_NOT_EMPTY,
@@ -410,6 +411,7 @@ export function settingsOverlay(
   compact: Record<string, unknown[]> = {},
   paceHook?: string,
   leadOnlyHook?: ReturnType<typeof leadOnly.hook>,
+  ruleHook?: string,
 ): string {
   const env: Record<string, string> = { ...claude.subagentsOffSettingsEnv(), ...extraEnv };
   env.DISABLE_AUTOUPDATER = "1";
@@ -428,6 +430,8 @@ export function settingsOverlay(
         { matcher: "*", hooks: [{ type: "command", command: holdHook, timeout: 6 * 3600 }] },
         // A Monitor's lines wake the agent at most once a minute (../monitor_pace.ts).
         ...(paceHook ? [{ matcher: "Monitor", hooks: [{ type: "command", command: paceHook, timeout: 30 }] }] : []),
+        // A Bash command one of fleetd's rules refuses: which rule, and what to do (../runner/claude/refused.ts).
+        ...(ruleHook ? [{ matcher: "Bash", hooks: [{ type: "command", command: ruleHook, timeout: 30 }] }] : []),
         // An agent of a bot that asks leaves a custom connection's sends to its lead (../lead_only.ts): only a tool
         // whose name could be one reaches the hook.
         ...(leadOnlyHook ? [leadOnlyHook] : []),
@@ -3326,7 +3330,7 @@ exec /bin/sh "$@"
     const held = this.#leadOnly(dir);
     // What a compaction keeps: the role's instructions, and an agent's first message (its brief) back after it.
     const compact = claude.compactHooks(role, role === "worker" ? this.#firstMessage(id) : undefined);
-    await writeFresh(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), held ? leadOnly.hook(this.config.fleetd, held) : undefined));
+    await writeFresh(settings, settingsOverlay({ ...accountSettings, ...roleVars }, skills.overrides(prepared), helperModel, ask, !!row.local.fast, claude.heavyLspOn({ ...botEnv, ...env }), holdHook(this.config.fleetd, this.home), noteFile(hostDir(this.home, id)), compact, paceHook(this.config.fleetd), held ? leadOnly.hook(this.config.fleetd, held) : undefined, refusedHook(this.config.fleetd, role)));
     env.FLEETD_NODE_SOCK = sock;
     env.FLEETD_THREAD_ID = id;
     if (role === "worker" && this.monitorRelay) env.FLEETD_TASK_MONITORS = "1";
