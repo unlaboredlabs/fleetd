@@ -92,8 +92,8 @@ export type Options = {
   containers?: readonly string[];
   /** The most a command may write, both streams together: it is ended there. */
   outputBytes?: number;
-  /** The most that goes back at a command's end. What is over it stays here, with the files (`left: "size"`). */
-  returnBytes?: number;
+  /** A file larger than this stays here, and the agent is told its name; without it every file goes. */
+  fileMost?: number;
   /** The most that is passed on of each of `files` that is kept in part (`also`), instead of its own limits. */
   part?: Most;
   /** On the computer, leave whole ignored folders there to keep the saved files within this much. */
@@ -113,7 +113,6 @@ const GIT_LOOK_MS = 5_000;
 /** Back-to-back commands holding off tool batches on FUSE get one batch in a gap after this long. */
 export const TOOL_STARVE_MS = 120_000;
 const OUTPUT_BYTES = 1 << 30;
-const RETURN_BYTES = 512 << 20;
 /** So much output goes in one message: others take their turn in between. */
 const OUTPUT_PIECE = 256 << 10;
 const OUTPUTS_KEPT = 4;
@@ -241,8 +240,6 @@ export class Place {
   #cutoff = false;
   /** An initial restore ran out of disk space: refuse every further operation so half-restored files are never used. */
   #poisoned = false;
-  /** Bytes of files sent while commands ran, since none did. */
-  #streamed = 0;
   #closed = false;
   readonly #badFds = new Set<number>();
   #closing: Promise<void> | undefined;
@@ -331,6 +328,7 @@ export class Place {
       });
       this.#files.running = () => this.#running();
       this.#files.detached = () => this.#hasDetached();
+      if (options.fileMost) this.#files.fileMost = options.fileMost;
       if (options.workMost) this.#files.work = { root: files[0]!, most: options.workMost, part: options.part };
       incoming = new Incoming(this.#files, this.#tree, join(state, "in"), owner, options.unpack);
       this.#in = incoming;
@@ -984,7 +982,6 @@ export class Place {
     if (this.#runs.size || this.#pendingEnds.size || this.#asked?.nextGates.length || !this.#ticker) return;
     clearInterval(this.#ticker);
     this.#ticker = undefined;
-    this.#streamed = 0;
     if (!this.#cutoff) this.#idle();
   }
 
@@ -1082,7 +1079,9 @@ export class Place {
     const { own } = this.#state.meta;
     const tools = !!this.#large || this.#files.pending;
     asked.toldTools = tools;
-    for (const { n } of gates) this.#queueAfter(asked, own, { t: "gated", n, own, incomplete, ...(tools && { tools: true }) });
+    // A file can have grown too large after the last command's end, which is then told by nobody else.
+    const stays = !incomplete && this.options.fileMost ? this.#files.stays() : undefined;
+    for (const { n } of gates) this.#queueAfter(asked, own, { t: "gated", n, own, incomplete, ...(stays && { stays }), ...(tools && { tools: true }) });
     asked.wake();
   }
 
@@ -1317,7 +1316,7 @@ export class Place {
     else if (!(await this.#files.fitWork(owner))) return { incomplete: true, held: false };
     if (!(await this.#files.prioritize(this.options.owner, later))) return { incomplete: true, held: false };
     if (this.#interrupted.size && !this.#files.pending) this.#interrupted.clear();
-    const held = this.#files.weigh(this.options.returnBytes ?? RETURN_BYTES) || this.#files.pending;
+    const held = this.#files.pending;
     const waiting = stopped ?? this.#state.left();
     if (held || !waiting.length) return { incomplete: false, held };
     const { own } = this.#state.meta;
@@ -1575,9 +1574,6 @@ export class Place {
     if (!asked.lot) {
       // Cleanup can yield after the commit. The answer must precede any new lot reporting its refusals.
       if (this.#applying || meta.own <= asked.own) return false;
-      const running = this.#running();
-      const wanted = !running || asked.after.length > 0 || [...asked.ops].some(([op, { ended }]) => !ended && this.#state.op(op)?.end);
-      if (!wanted && this.#streamed >= (this.options.returnBytes ?? RETURN_BYTES)) return false;
       const no = this.#files.seal();
       const after = asked.own;
       const fuse = this.#notices.fuse.size > 0;
@@ -1613,7 +1609,6 @@ export class Place {
     // Once the last piece goes on the wire the keeper may already have committed this lot.
     if (value.message.last && this.#large && asked.lot.no >= this.#large.lot) this.#large.sent = true;
 
-    if (this.#runs.size) this.#streamed += value.data.length;
     await this.#say(asked.link, value.message, value.data);
     return true;
   }

@@ -86,7 +86,7 @@ function pieces(count: number, size: number, noise = 0) {
   const bytes = Buffer.alloc(size);
   randomBytes(noise).copy(bytes);
   return Array.from({ length: count }, (_, piece) => {
-    bytes[size - 1] = piece;
+    bytes[size - 1] = piece + 1;
     const entries = [{ path: "/work/file", kind: "file", mode: 0o644, mtime: 1, size, part: [piece, count] }];
     return encode({ t: "lot", no: 1, after: 0, seen: 0, piece, last: piece === count - 1, entries }, bytes);
   });
@@ -130,7 +130,7 @@ linux("a single frame of packed pieces expands one at a time and leaves room for
   expect(written).toBe(48);
   const file = Bun.file(join(at.work, "file"));
   expect(file.size).toBe(48 << 20);
-  for (let n = 1; n <= 48; n++) expect((await file.slice((n << 20) - 1, n << 20).bytes())[0]).toBe(n - 1);
+  for (let n = 1; n <= 48; n++) expect((await file.slice((n << 20) - 1, n << 20).bytes())[0]).toBe(n);
 }, 10_000);
 
 for (const stop of ["link", "place"]) {
@@ -207,11 +207,12 @@ for (const cause of ["disk full", "reconnect"]) {
         if (full ? message.t === "refused" && message.why === "room" : message.t === "ready") done.resolve(removed);
       }
     });
-    const entries = Array.from({ length: full ? 33 : 32 }, (_, i) => ({ path: `/work/${i}`, kind: "file", mode: 0o644, mtime: 1, size: 0 }));
-    at.sender.write(encode({ t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: false, entries }));
+    const entries = Array.from({ length: full ? 33 : 32 }, (_, i) => ({ path: `/work/${i}`, kind: "file", mode: 0o644, mtime: 1, size: 1 }));
+    at.sender.write(encode({ t: "lot", no: 1, after: 0, seen: 0, piece: 0, last: false, entries }, Buffer.alloc(entries.length, 1)));
     await staged.promise;
     if (!full) reply.write(encode({ t: "hello", protocol: PROTOCOL, holder: 2, disk: "d", us: 0, own: 0 }));
-    expect(await done.promise).toBe(32);
+    // The one that found the disk full is there too, and empty.
+    expect(await done.promise).toBe(entries.length);
     expect(await atReply.promise).toBeLessThan(32);
     expect(fs.readdirSync(at.work)).toEqual([]);
   });

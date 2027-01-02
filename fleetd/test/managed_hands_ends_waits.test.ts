@@ -30,7 +30,7 @@ describe.skipIf(!cgroup)("a command's end on a slow disk", () => {
 
   /** A small checkout with a limit of 40,000 bytes and 100 things. */
   async function small(init: string) {
-    const a = await setup({ workMost: { bytes: 40_000, things: 100 }, returnBytes: Infinity });
+    const a = await setup({ workMost: { bytes: 40_000, things: 100 } });
     a.keeper = new FakeKeeper(a.record, { tools: true, ignored: true });
     a.join();
     a.begin("init", `set -e; git init -q --template=; printf 'build/\\nout/\\n' > .gitignore; mkdir -p src out; ${init}`);

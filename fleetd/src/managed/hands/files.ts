@@ -21,13 +21,12 @@ export type Kind = "dir" | "file" | "link" | "gone";
  * `went`: of a folder, the newest lot of ours that said it was gone or something else. */
 export type Row = { dir: string; name: string; kind: Kind; ino: number; size: number; mode: number; mtime: number; ctime: number; young: number; hash: string | null; lot: number; bytes: number; held: number; went: number };
 
-/** Too much to bring back; it can't be read, which a command's end has still to say; or has said. A folder is one whose list
- * can't be had: itself it is brought back. */
-const MUCH = 1;
+/** It can't be read, which a command's end has still to say; or has said. A folder is one whose list can't be had: itself it
+ * is brought back. */
 const UNREAD = 2;
 const SAID = 3;
-/** In a folder that is kept in part: it changed, and `fit` has still to say whether it goes; it stays here; it is in
- * something that does; or it came with a new disk's home, so the other side has its own, and it is no news. */
+/** In a folder that is kept in part: it changed, and `fit` has still to say whether it goes; it stays here, as a file over
+ * `fileMost` does anywhere; it is in something that does; or it came with a new disk's home, so the other side has its own, and it is no news. */
 const WAITS = 4;
 const STAYS = 5;
 const INSIDE = 6;
@@ -197,6 +196,8 @@ export class Files {
   ignored = false;
   unchecked = false;
   work?: { root: Root; most: Most; part?: Most };
+  /** A file larger than this stays here, alone, until it is smaller. */
+  fileMost = Number.POSITIVE_INFINITY;
   /** Set while a look runs that is a command's end, or that one may have to wait for. */
   limited?: Limited;
   /** Folders that could wait, but that Git last said aren't ignored or have a tracked file. */
@@ -236,7 +237,7 @@ export class Files {
       "INSERT OR REPLACE INTO file(dir, name, kind, ino, size, mode, mtime, ctime, young, hash, lot, bytes, held, went) VALUES ($dir, $name, $kind, $ino, $size, $mode, $mtime, $ctime, $young, $hash, $lot, $bytes, $held, $went)",
     );
     this.#names = db.query<{ name: string }, [string]>("SELECT name FROM file WHERE dir = ? AND kind != 'gone'");
-    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${MUCH}, ${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
+    this.#inIt = db.query<Row, { path: string; seen: number }>(`SELECT * FROM file WHERE (lot > $seen OR held IN (${UNREAD}, ${WAITS}, ${LATER})) AND kind != 'gone' AND ${IN_IT} LIMIT 1`);
     this.#byIno = db.query<{ dir: string; name: string }, [string]>("SELECT dir, name FROM file WHERE kind = 'file' AND ino IN (SELECT value FROM json_each(?))");
     this.#deferredStale = state.meta.closed !== 1;
   }
@@ -438,7 +439,7 @@ export class Files {
 
   /** Whether the row is of a change that who has our lots up to `seen` hasn't heard of. */
   newer(row: Row, seen: number): boolean {
-    return row.lot > seen || row.held === MUCH || row.held === UNREAD || row.held === WAITS || row.held === LATER;
+    return row.lot > seen || row.held === UNREAD || row.held === WAITS || row.held === LATER;
   }
 
   /** One thing in the folder `path` that is there and is that. */
@@ -1094,6 +1095,12 @@ export class Files {
       // this name can still have its pre-restore inode while another already has the new one.
       if (kind === "file" && st.nlink > 1 && was && ((this.#waking.size && this.state.moved) || (was.ino === st.ino && was.mtime !== st.mtimeMs))) this.notices.lost = true;
     }
+    if (!waits && kind === "file" && st.size > this.fileMost) {
+      this.#save(next);
+      this.#leave(path);
+      return false;
+    }
+    if (!this.work && !waits && next.held === STAYS) next.held = 0;
     const owed = this.state.isOwed(path);
     if (waits && next.held !== UNREAD) next.held = WAITS;
     else if (!sameBytes && !owed && !next.held && next.lot && this.#candidate(dir)) next.held = LATER;
@@ -1311,7 +1318,7 @@ export class Files {
         .all(...range.params);
       for (const row of rows) {
         if (!may()) break ranges;
-        if (row.young || this.isMapped(row.ino)) continue;
+        if (row.young || row.size > this.fileMost || this.isMapped(row.ino)) continue;
         const path = pathOf(row);
         if (this.#isDeferred(path)) continue;
         const before = this.tree.stat(path);
@@ -1354,7 +1361,7 @@ export class Files {
     const goes = `(held = 0 OR (kind = 'dir' AND held < ${WAITS}) OR held = ${STAYS})${this.#not(({ bit }) => !(this.state.meta.also & bit))}`;
     return this.state.db.query<{ dir: string; name: string }, [number]>(`SELECT dir, name FROM file INDEXED BY file_changed WHERE lot > ? AND lot > 0 AND ${goes} ORDER BY dir, name`).all(after).map(pathOf);
   }
-  /** What the other side is to have in its place: the same, nothing, or what it has, until `fit` or `weigh` says more. */
+  /** What the other side is to have in its place: the same, nothing, or what it has, until `fit` says more. */
   goes(row: Row): "as it is" | "gone" | undefined {
     if (row.held === STAYS) return "gone";
     if (row.held && (row.kind !== "dir" || row.held >= WAITS)) return;
@@ -2016,9 +2023,10 @@ export class Files {
     return true;
   }
 
-  #bring(path: string): void {
+  /** `alone`: without what is in it. */
+  #bring(path: string, alone = false): void {
     const { db } = this.state;
-    if (!db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name) OR ${IN_IT})`).run({ lot: this.#next(), path, ...split(path) }).changes) return;
+    if (!db.query(`UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held >= ${WAITS} AND kind != 'gone' AND ((dir = $dir AND name = $name)${alone ? "" : ` OR ${IN_IT}`})`).run({ lot: this.#next(), ...(alone ? {} : { path }), ...split(path) }).changes) return;
     this.lot();
     const work = this.tree.roots[0];
     if (work) {
@@ -2042,22 +2050,24 @@ export class Files {
   }
 
   /** Decides what of each folder kept in part goes to the other side, thing by thing, each whole or not at all: first the
-   * small ones, then those that are there already, then the smallest. The rest stays here. `most`: instead of each one's limit. */
+   * small ones, then those that are there already, then the smallest. The rest stays here, and so does one with a file over
+   * `fileMost`. `most`: instead of each one's limit. */
   fit(most?: Most): void {
     if (!this.#parts.length || !this.state.db.query(`SELECT 1 FROM file WHERE held = ${WAITS}${this.work ? ` AND NOT ${inIt(this.work.root.path)}` : ""} LIMIT 1`).get()) return;
     for (const part of this.#parts) this.#fit(part, most);
   }
   #fit({ rows, thing, small, most }: Kept, set?: Most): void {
     const { db } = this.state;
-    const all = new Map<string, { path: string; bytes: number; things: number; there: boolean; waits: boolean; came: boolean; way: boolean }>();
+    const all = new Map<string, { path: string; bytes: number; things: number; there: boolean; waits: boolean; came: boolean; way: boolean; large: boolean }>();
     for (const row of db.query<Pick<Row, "dir" | "name" | "kind" | "size" | "held">, []>(`SELECT dir, name, kind, size, held FROM file WHERE kind != 'gone' AND ${rows}`).iterate()) {
       const path = thing(pathOf(row));
       // One that others lie in goes always: without it they couldn't.
       const way = row.kind === "dir" && thing(`${path}/x`) !== path;
-      const one = all.get(path) ?? { path, bytes: 0, things: 0, there: false, waits: false, came: true, way };
+      const one = all.get(path) ?? { path, bytes: 0, things: 0, there: false, waits: false, came: true, way, large: false };
       one.bytes += row.size;
       one.things++;
       if (row.held !== CAME) one.came = false;
+      if (row.kind === "file" && row.size > this.fileMost) one.large = true;
       if (row.held === WAITS) one.waits = true;
       else if (row.held < WAITS) one.there = true;
       all.set(path, one);
@@ -2068,17 +2078,17 @@ export class Files {
       for (const one of things.sort((a, b) => Number(b.small) - Number(a.small) || Number(b.there) - Number(a.there) || a.bytes - b.bytes)) {
         const its = set ?? most(one.path);
         const free = left.get(its) ?? its;
-        if (one.way || (one.bytes <= free.bytes && one.things <= free.things)) {
+        if (one.way || (!one.large && one.bytes <= free.bytes && one.things <= free.things)) {
           left.set(its, { bytes: free.bytes - one.bytes, things: free.things - one.things });
-          this.#bring(one.path);
+          // What lies in a way is decided by itself, and what of it stays has to be known as that.
+          this.#bring(one.path, one.way);
         } else if (one.there || one.waits) this.#leave(one.path);
       }
       this.#needFit();
     })();
   }
   #workStays(): string[] {
-    if (!this.work) return [];
-    return this.state.db.query<Pick<Row, "dir" | "name">, []>(`SELECT dir, name FROM file WHERE held = ${STAYS} AND ${inIt(this.work.root.path)} ORDER BY dir, name`).all().map(pathOf);
+    return this.state.db.query<Pick<Row, "dir" | "name">, []>(`SELECT dir, name FROM file WHERE held = ${STAYS} AND ${inIt(this.tree.roots[0]!)} ORDER BY dir, name`).all().map(pathOf);
   }
 
   /** What stays here of the folders kept in part, if the keeper takes the rest. */
@@ -2094,47 +2104,9 @@ export class Files {
     // The helper may have died after committing the removal and before telling the interrupted command.
     if (interrupted) for (const path of this.#workStays()) this.#stay.add(path);
     const all = this.#parts.filter(({ bit }) => this.state.meta.also & bit).map(({ path: folder }) => ({ folder, paths: [...this.#stay].filter((path) => this.#part(path)?.path === folder && this.get(path)?.held === STAYS).sort() }));
-    if (this.work) {
-      const folder = this.work.root.path;
-      all.push({ folder, paths: [...this.#stay].filter((path) => path.startsWith(folder + "/") && this.get(path)?.held === STAYS).sort() });
-    }
+    const work = this.tree.roots[0]!;
+    all.push({ folder: work, paths: [...this.#stay].filter((path) => path.startsWith(work + "/") && this.get(path)?.held === STAYS).sort() });
     this.#stay.clear();
     return all.filter(({ paths }) => paths.length);
-  }
-
-  /**
-   * Leaves the least that keeps what goes back under `most` bytes: one folder, or one file. True if anything is left
-   * here. What was left before and fits now goes with the next lot.
-   */
-  weigh(most: number): boolean {
-    const { db, meta } = this.state;
-    const notPart = this.#not(() => true);
-    const much = `held = ${MUCH} AND kind = 'file' AND lot > 0${notPart}`;
-    const unsent = `lot > $got AND lot > 0 AND held = 0 AND kind = 'file' AND bytes > $got${notPart}`;
-    const muchBytes = db.query<{ bytes: number | null }, []>(`SELECT sum(size) AS bytes FROM file WHERE ${much}`).get()!.bytes ?? 0;
-    const unsentBytes = db.query<{ bytes: number | null }, { got: number }>(`SELECT sum(size) AS bytes FROM file WHERE ${unsent}`).get({ got: meta.got })!.bytes ?? 0;
-    const over = muchBytes + unsentBytes - most;
-    if (over <= 0 && !db.query(`SELECT 1 FROM file WHERE held = ${MUCH} LIMIT 1`).get()) return false;
-    let left: string | undefined;
-    if (over > 0) {
-      const sizes = new Map<string, number>();
-      const add = (row: Row) => {
-        for (let path = pathOf(row); path; path = split(path).dir) sizes.set(path, (sizes.get(path) ?? 0) + row.size);
-      };
-      for (const row of db.query<Row, []>(`SELECT * FROM file WHERE ${much}`).iterate()) add(row);
-      for (const row of db.query<Row, { got: number }>(`SELECT * FROM file WHERE ${unsent}`).iterate({ got: meta.got })) add(row);
-      for (const [path, size] of sizes) if (size >= over && (left === undefined || size < sizes.get(left)! || (size === sizes.get(left) && path.length > left.length))) left = path;
-    }
-    db.transaction(() => {
-      const inLeft = `((dir = $dir AND name = $name) OR ${IN_IT})`;
-      const where = left === undefined ? {} : { path: left, ...split(left) };
-      if (left !== undefined) {
-        db.query(`UPDATE file SET held = ${MUCH} WHERE ${much} AND ${inLeft}`).run(where);
-        db.query(`UPDATE file SET held = ${MUCH} WHERE ${unsent} AND ${inLeft}`).run({ got: meta.got, ...where });
-      }
-      const free = `UPDATE file SET held = 0, lot = $lot, bytes = $lot WHERE held = ${MUCH}${left === undefined ? "" : ` AND NOT ${inLeft}`}`;
-      if (db.query(free).run({ lot: this.#next(), ...where }).changes) this.lot();
-    })();
-    return left !== undefined;
   }
 }

@@ -600,6 +600,8 @@ export class FakeKeeper {
   readonly gated = new Set<number>();
   /** Whether each completed gate reported an incomplete scan (`undefined` from an older place). */
   readonly gatedIncomplete = new Map<number, boolean | undefined>();
+  /** What the newest gate said stays there. */
+  gatedStays: string[] | undefined;
   #link: LinkEnd | undefined;
   #ready = false;
   #aside = new Aside();
@@ -832,6 +834,7 @@ export class FakeKeeper {
       else {
         this.gated.add(m.n);
         this.gatedIncomplete.set(m.n, m.incomplete);
+        this.gatedStays = m.stays;
       }
       this.#waiting.delete(key);
     }

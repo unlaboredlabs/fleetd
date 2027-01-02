@@ -123,6 +123,17 @@ for (const base of [BASE, 0]) describe.skipIf(!cgroup)(`a new disk's first files
     }
   });
 
+  test("take no more of the disk for the empty space in them than where they were made", async () => {
+    const at = await setup();
+    const parts = ["\0".repeat(1 << 20), `${"\0".repeat(300_000)}middle${"\0".repeat(700_000)}`, "\0".repeat(1 << 20)];
+    const paths = ["empty", "pkg/a/empty"];
+    await restore(at, paths.flatMap((path) => parts.map((text, i) => [file(path, text, 0o644, [i, 3])])));
+    for (const path of paths) {
+      expect(readFileSync(at.file(path), "utf8") === parts.join("")).toBe(true);
+      expect(statSync(at.file(path)).blocks * 512).toBeLessThan(200_000);
+    }
+  });
+
   test("are watched from the first moment: what changes in them goes out, and only that", async () => {
     const at = await setup();
     const keeper = await restore(at);
