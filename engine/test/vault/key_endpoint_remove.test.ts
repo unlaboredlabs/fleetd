@@ -6,19 +6,23 @@ import { FakeNode, type Frame } from "fleetd/fakes/node";
 import { fingerprintOf } from "fleetd/hub/vault/fields";
 import {
   CAP_CLAUDE_ACCOUNTS,
+  CAP_CLAUDE_RESEAL,
   CAP_GEMINI_KEY,
   CAP_OPENAI_KEY,
+  CAP_SECRET_RESEAL,
   CAP_XAI_KEY,
 } from "fleetd/shared/node_link";
 import { openSealed, publicKeyOf, seal as sealBox } from "fleetd/shared/sealed_box_core";
 import type { Instance } from "../../src/instance.ts";
 import { createEnrollToken } from "../../src/link/enrol.ts";
+import { toMachines } from "../../src/vault/claude_runner.ts";
+import { spreadSecrets } from "../../src/vault/secret_spread.ts";
 import { key, mcpClient, type TestDb, startPair, stopTeamsCluster } from "../harness.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 
 const OWNER = "p_owneraaa";
 const ADMIN = "p_adminbbb";
-const CAPS = [CAP_CLAUDE_ACCOUNTS, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_XAI_KEY];
+const CAPS = [CAP_CLAUDE_ACCOUNTS, CAP_CLAUDE_RESEAL, CAP_GEMINI_KEY, CAP_OPENAI_KEY, CAP_SECRET_RESEAL, CAP_XAI_KEY];
 
 const codeFor = (t: TestTeam, machineId: string) =>
   one.service.db.transaction(t.id, async (tx) => (await (createEnrollToken as (...a: unknown[]) => Promise<{ token: string }>)(tx, clock, machineId, false)).token);
@@ -43,11 +47,13 @@ type KeyCall = {
   op: string;
   account?: { kind: string; personId?: string };
   set?: { sealed?: string; endpoint?: string };
+  to?: string;
 };
 
 class Node {
   readonly holds = new Map<string, { value: string; endpoint?: string }>();
   afterReply?: (call: KeyCall) => Promise<void> | void;
+  onDeliver?: (call: KeyCall) => Promise<void> | void;
   private readonly secret = new Uint8Array(randomBytes(32));
   node!: FakeNode;
 
@@ -82,6 +88,19 @@ class Node {
     const ok = (out: Record<string, unknown>) => this.node.send({ t: "session_reply", id: f.id, result: { ok: out } } as never);
     const err = (message: string) => this.node.send({ t: "session_reply", id: f.id, result: { err: { message } } } as never);
     const c = f.call;
+    const resealMap: Record<string, string> = {
+      openai_key_reseal: "openai",
+      xai_key_reseal: "xai",
+      gemini_key_reseal: "gemini",
+      claude_account_reseal: c.account?.kind === "hub" ? "hub" : String(c.account?.personId),
+    };
+    const resealKey = resealMap[c.op];
+    if (resealKey !== undefined) {
+      const held = this.holds.get(resealKey);
+      if (!held || !c.to) return ok({ kind: "secret_resealed" });
+      const sealed = Buffer.from(sealBox(new Uint8Array(Buffer.from(c.to, "base64")), new Uint8Array(Buffer.from(held.value)))).toString("base64");
+      return ok({ kind: c.op === "claude_account_reseal" ? "claude_account_resealed" : "secret_resealed", sealed });
+    }
     const map: Record<string, [string, string]> = {
       openai_key: ["openai", "openai_key_saved"],
       xai_key: ["xai", "xai_key_saved"],
@@ -105,6 +124,8 @@ class Node {
     this.holds.set(k, { value, ...(c.set.endpoint !== undefined ? { endpoint: c.set.endpoint } : {}) });
     const hook = this.afterReply;
     if (hook && c.set.sealed === undefined) await hook(c);
+    const deliverHook = this.onDeliver;
+    if (deliverHook && c.set.sealed !== undefined) await deliverHook(c);
     ok({ kind, fingerprint: fingerprintOf(value) });
   }
 }
@@ -176,5 +197,74 @@ for (const spec of [
       select data from claude_accounts where team_id = ${t.id} and account = ${spec.account}`;
     expect(row!.data.endpoint).toBe("https://fresh.example/v1");
     expect(row!.data.sealedOn).toEqual([{ machineId: "devbox", fingerprint: fingerprintOf(spec.replacement) }]);
+  });
+
+  test(`${spec.name}: two-machine endpoint-only save during replacement is refused and reconciles clobbered machine`, async () => {
+    const { t, owner, admin, devbox } = await setupTeam(`endpoint-two-machine-${spec.account}`);
+    const second = await new Node(t, "second").link(0);
+    const oldEndpoint = "https://stale.example/v1";
+    const nextEndpoint = "https://fresh.example/v1";
+    await owner.call(spec.setTool, { sealed: [devbox.seal(spec.initial), second.seal(spec.initial)] });
+
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    devbox.afterReply = async () => {
+      arrived.resolve();
+      await release.promise;
+    };
+    const saving = owner.call<{ refused?: { code: string; message: string } }>(spec.setTool, { endpoint: oldEndpoint });
+    await arrived.promise;
+    await admin.call(spec.setTool, { sealed: [devbox.seal(spec.replacement), second.seal(spec.replacement)], endpoint: nextEndpoint });
+    devbox.afterReply = undefined;
+    release.resolve();
+
+    const result = await saving;
+    expect(result.refused?.code).toBe("invalid");
+    const [row] = await db.admin<{ data: { endpoint?: string; sealedOn: { machineId: string; fingerprint: string }[] } }[]>`
+      select data from claude_accounts where team_id = ${t.id} and account = ${spec.account}`;
+    expect(row!.data.endpoint).toBe(nextEndpoint);
+    expect(new Set(row!.data.sealedOn.map((s) => s.fingerprint))).toEqual(new Set([fingerprintOf(spec.replacement)]));
+    expect(devbox.holds.get(spec.account)).toEqual({ value: spec.replacement, endpoint: nextEndpoint });
+    expect(second.holds.get(spec.account)).toEqual({ value: spec.replacement, endpoint: nextEndpoint });
+  });
+
+  test(`${spec.name}: newly linked machine does not keep a stale endpoint when an endpoint save commits mid-delivery`, async () => {
+    const { t, owner, devbox } = await setupTeam(`endpoint-spread-${spec.account}`);
+    const oldEndpoint = "https://old.example/v1";
+    const nextEndpoint = "https://next.example/v1";
+    await owner.call(spec.setTool, { sealed: [devbox.seal(spec.initial)], endpoint: oldEndpoint });
+    const on = { service: one.service, team: t.id };
+    if (spec.account === "hub") {
+      await until(async () => (await db.admin`select 1 from claude_account_copies where team_id = ${t.id}`).length > 0, "copy kept");
+      await toMachines(on);
+    } else {
+      await spreadSecrets(on);
+    }
+
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const second = new Node(t, "second");
+    second.onDeliver = async (call) => {
+      if (call.set?.endpoint === oldEndpoint) {
+        arrived.resolve();
+        await release.promise;
+      }
+    };
+    await second.link(0);
+    await arrived.promise;
+
+    const saved = await owner.call<{ refused?: unknown }>(spec.setTool, { endpoint: nextEndpoint });
+    expect(saved.refused).toBeUndefined();
+    second.onDeliver = undefined;
+    release.resolve();
+    if (spec.account === "hub") await toMachines(on);
+    else await spreadSecrets(on);
+
+    const [row] = await db.admin<{ data: { endpoint?: string; sealedOn: { machineId: string; fingerprint: string }[] } }[]>`
+      select data from claude_accounts where team_id = ${t.id} and account = ${spec.account}`;
+    expect(row!.data.endpoint).toBe(nextEndpoint);
+    expect(row!.data.sealedOn.map((s) => s.machineId).sort()).toEqual(["devbox", "second"]);
+    expect(devbox.holds.get(spec.account)?.endpoint).toBe(nextEndpoint);
+    expect(second.holds.get(spec.account)?.endpoint).toBe(nextEndpoint);
   });
 }

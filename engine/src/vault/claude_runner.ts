@@ -126,21 +126,26 @@ async function keep(o: On, h: Held): Promise<boolean> {
   return false;
 }
 
-/** Records machine `m` as holding the account at `fingerprint`, while that is still the account's value. */
-async function record(tx: Tx, account: ClaudeAccount, fingerprint: string, m: string): Promise<void> {
+/** Records machine `m` as holding the account at `fingerprint` (and `h.endpoint` for the hub key), while that is still the account's value. */
+async function record(tx: Tx, h: Held, fingerprint: string, m: string): Promise<"recorded" | "again" | "gone"> {
   const put = (on: ClaudeSealedOn[]) =>
     on.some((x) => x.fingerprint === fingerprint)
       ? [...on.filter((x) => x.machineId !== m), { machineId: m, fingerprint }].sort((a, b) => (a.machineId < b.machineId ? -1 : a.machineId > b.machineId ? 1 : 0))
       : undefined;
-  if (account.kind === "hub") {
+  if (h.account.kind === "hub") {
     const api = await accounts.hubApi(tx, true);
-    const on = api && put(api.sealedOn);
-    if (api && on) await accounts.putHubApi(tx, { ...api, sealedOn: on });
-  } else {
-    const sub = await accounts.subscription(tx, accountKey(account), true);
-    const on = sub && put(sub.sealedOn);
-    if (sub && on) await accounts.putSubscription(tx, accountKey(account), { ...sub, sealedOn: on });
+    if (!api) return "gone";
+    const on = api.endpoint === h.endpoint ? put(api.sealedOn) : undefined;
+    if (!on) return "again";
+    await accounts.putHubApi(tx, { ...api, sealedOn: on });
+    return "recorded";
   }
+  const sub = await accounts.subscription(tx, accountKey(h.account), true);
+  if (!sub) return "gone";
+  const on = put(sub.sealedOn);
+  if (!on) return "again";
+  await accounts.putSubscription(tx, accountKey(h.account), { ...sub, sealedOn: on });
+  return "recorded";
 }
 
 /** Seals the copy to machine `m`'s box key of its link now and hands it over. */
@@ -160,7 +165,9 @@ async function bring(o: On, h: Held, m: string): Promise<void> {
   const set = { sealed, ...(h.endpoint !== undefined ? { endpoint: h.endpoint } : {}) };
   const got = (await sessionCall(o, m, { op: "claude_account_secret", account: h.account, set })).fingerprint;
   if (got !== fingerprint) throw new Error(`${where(m)} kept another value than the one kept for it`);
-  await within(o, (tx) => record(tx, h.account, fingerprint, m));
+  const state = await within(o, (tx) => record(tx, h, fingerprint, m));
+  if (state === "again") return void toMachines(o, m);
+  if (state === "gone") return;
   console.info(`claude accounts: ${shown(h.account)} reached ${where(m)}`);
 }
 
