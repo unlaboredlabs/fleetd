@@ -111,9 +111,13 @@ it("records the listed screens after a yes, not a chat with something open, and 
   await show(view, "settings/general");
   expect(recordScreen).toHaveBeenCalledTimes(2);
   stop.mockClear();
-  await click(button("Stop"));
-  expect(stop).toHaveBeenCalledWith(true);
-  expect(replay).toHaveBeenLastCalledWith("one", null);
+  act(() => {
+    button("Stop").click();
+    // A flush can run before React sees the new answer.
+    expect(stop).toHaveBeenCalledWith(true);
+    expect(replay).toHaveBeenLastCalledWith("one", null);
+  });
+  await settle();
   expect(answer()).toBe("no");
 });
 
