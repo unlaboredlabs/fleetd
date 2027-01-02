@@ -59,6 +59,7 @@ import { afterCommit, type Db, forJob, inTurns, type Turn, type Tx } from "./db.
 import { conflicted, failure, kind as kindOf } from "./log.ts";
 import { computersRunning, noteError } from "./plugs/frame.ts";
 import { jobViewer } from "./sees.ts";
+import { forEveryBot } from "./hidden.ts";
 import { viewing } from "./viewer.ts";
 
 /**
@@ -662,10 +663,10 @@ async function parkTimers(tx: Tx, claimed: readonly Claimed[]): Promise<boolean>
   if (row?.awake !== false) return false;
   // A computer of the team's running keeps it awake whatever its hour (src/awake.ts); a PR its train is merging, or a
   // merged commit whose checks it still watches, keeps its timers and polls running till that ends (WAIT_WHILE_IDLE).
-  const [running] = await tx<{ any: boolean }[]>`
+  const [running] = await forEveryBot(tx, "a limited bot's pull request keeps the workspace's timers running like any other", () => tx<{ any: boolean }[]>`
     select ${computersRunning(tx)}
       or (exists (select 1 from jobs where kind in ('train.step', 'train.watch', 'train.people', 'train.reviews') and due_at < 'infinity')
-        and (exists (select 1 from changes where state in ('rebasing', 'ci', 'merging')) or exists (select 1 from train_watches))) as any`;
+        and (exists (select 1 from changes where state in ('rebasing', 'ci', 'merging')) or exists (select 1 from train_watches))) as any`.execute());
   if (running?.any !== false) return false;
   const kinds = [...WAIT_WHILE_IDLE].join(",");
   const claims = claimed.map((job) => job.claim).join(",");

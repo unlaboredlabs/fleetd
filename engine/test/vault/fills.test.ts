@@ -6,14 +6,14 @@ import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { randomBytes } from "node:crypto";
 import type { LeadCallFrame, LeadCaller, LeadResultFrame } from "fleetd/hub/lead_calls/types";
 import { totpCode } from "fleetd/hub/vault/fields";
-import { FILLS_PER_ITEM_HOUR } from "fleetd/hub/vault/fill";
+import { FILLS_PER_HOST_HOUR, FILLS_PER_ITEM_HOUR } from "fleetd/hub/vault/fill";
 import { ToolError } from "fleetd/shared/errors";
 import { openSealed, publicKeyOf } from "fleetd/shared/sealed_box_core";
 import type { Instance } from "../../src/instance.ts";
 import { area as leads } from "../../src/leads/area.ts";
 import { drainCalls, OPS } from "../../src/leads/calls.ts";
 import { ports } from "../../src/leads/ports.ts";
-import { instance, project, type TestDb, team, stopCluster, startTeamsPair } from "../harness.ts";
+import { instance, limitBot, project, type TestDb, team, stopCluster, startTeamsPair, whole } from "../harness.ts";
 import { older } from "./fixtures.ts";
 import { until } from "../link/fixtures.ts";
 
@@ -293,6 +293,25 @@ test("an item past its hourly fills is refused, logged, and fills again an hour 
   expect([last?.action, last?.outcome]).toEqual(["fill_refused", "refused"]);
   now = at + 3_600_001;
   expect(opened(boxA, (await fill(one, a, "Shop")).sealed)).toEqual({ value: PASSWORD, sites: ["shop.example"] });
+});
+
+test("a computer's hourly fills are counted over every bot on it: a limited bot's too, and the refusal doesn't say whose", async () => {
+  const at = now;
+  now = at + 2 * 86_400_000;
+  await limitBot(db, a, { machineId: "m1", projectId: "p2" }, [], false);
+  try {
+    await whole(one.service.db, a, (tx) => tx`insert into vault_audit (at_ms, item_id, action, outcome, machine_id, project_id, data)
+      select ${now}, ${elsewhere}, 'fill', 'ok', 'm1', 'p2', ${{ host: "m1", label: "OTHER_VAR" }}::jsonb from generate_series(1, ${FILLS_PER_HOST_HOUR}::int)`);
+    expect((await fill(two, a, "Shop")).refused).toEqual({ code: "failed", message: `m1 filled ${FILLS_PER_HOST_HOUR} values this hour.`, fix: "Wait, then try again.", reason: "vault_rate_limited" });
+    const [last] = (await audit(a)).slice(-1);
+    expect(last).toMatchObject({ action: "fill_refused", outcome: "refused" });
+    expect(JSON.stringify(last)).not.toMatch(/p2|OTHER_VAR/);
+  } finally {
+    await limitBot(db, a, { machineId: "m1", projectId: "p2" }, undefined, false);
+    // Its rows go: the tests after it count fills at the earlier time.
+    await db.admin`delete from vault_audit where team_id = ${a} and at_ms > ${at}`;
+    now = at;
+  }
 });
 
 test("a task on fleetd's computers for a bot on another machine: the node it runs on fills in its session; its bot's machine and any other are refused", async () => {

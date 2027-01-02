@@ -20,6 +20,7 @@ import { accountKey } from "fleetd/hub/claude_accounts/setup";
 import { CAP_ACCOUNT_SLOTS, CAP_CODEX, CAP_MODEL_TEST, CAP_MODEL_TEST_SIGNIN, CAP_XAI_KEY_TEST } from "fleetd/shared/node_link";
 import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { allows, append, byKey, type Call, type Caller, requireRole, type Service, together, type Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { leadProfileChanged } from "../leads/fresh.ts";
 import { machineLinks } from "../link/rows.ts";
 import { getPerson } from "../people/store.ts";
@@ -65,18 +66,22 @@ export async function modelsOn(tx: Tx, served?: ServedModels): Promise<ModelsOn>
   return { enabled: new Set([...enabledOf(all, s.overrides), ...names]), custom: s.custom, keys: new Set([...all.map((m) => modelKey(m.id)), ...names]), added };
 }
 
+/** Why a pick is looked for in every bot: that a model is picked is told to all, whose pick it is only as `namedTo` allows. */
+const ANY_PICK = "a model is pinned by the pick of any bot";
+
 /** The keys of the models a workspace's or a bot's pick names. */
 export async function pinnedKeys(tx: Tx): Promise<Set<string>> {
-  const rows = await tx<{ model: string }[]>`select distinct model from ai_picks where model is not null`;
+  const rows = await forEveryBot(tx, ANY_PICK, () => tx<{ model: string }[]>`select distinct model from ai_picks where model is not null`.execute());
   return new Set(rows.map((r) => modelKey(r.model)));
 }
 
-/** Every saved pick on a model, with its bot's name (`usedBy`) and machine. */
+/** Every saved pick on a model, with its bot's name (`usedBy`) and machine: of bots the caller doesn't see too, so never
+ * shown but through `namedTo`. Nothing else may be sent on `tx` meanwhile (`forEveryBot`). */
 export async function pickUses(tx: Tx): Promise<(PickUse & { machine: string })[]> {
-  const rows = await tx<{ model: string; part: AiPickPart; m: string; p: string; title: string | null }[]>`
+  const rows = await forEveryBot(tx, ANY_PICK, () => tx<{ model: string; part: AiPickPart; m: string; p: string; title: string | null }[]>`
     select a.model, a.part, a.machine_id as m, a.project_id as p, j.data ->> 'title' as title
     from ai_picks a left join projects j on j.machine_id = a.machine_id and j.project_id = a.project_id
-    where a.model is not null`;
+    where a.model is not null`.execute());
   return rows.map((r) => ({ model: r.model, part: r.part, machine: r.m, ...(r.p === "" ? {} : { bot: { key: `${r.m}/${r.p}`, name: r.title ?? r.p } }) }));
 }
 
@@ -89,21 +94,21 @@ export async function namedTo<U extends PickUse & { machine: string }>(tx: Tx, c
 
 /** The models a workspace's or a bot's pick names at Ultrafast (`ai_picks.fast` 2). */
 async function ultrafastPinned(tx: Tx): Promise<Set<string>> {
-  const rows = await tx<{ model: string }[]>`select distinct model from ai_picks where model is not null and fast = 2`;
+  const rows = await forEveryBot(tx, ANY_PICK, () => tx<{ model: string }[]>`select distinct model from ai_picks where model is not null and fast = 2`.execute());
   return new Set(rows.map((r) => r.model));
 }
 
 /** What `ai_models_get` answers: each company's list, which are on, whose picks name them, and whether the caller may edit. */
 export async function modelsView(call: Pick<Call, "tx" | "caller">, served?: ServedModels): Promise<AiModelsGetOutput> {
   const { tx, caller } = call;
-  const [s, uses, refused, connected, canEdit, ultrafast, ultrafastPins] = await together(
+  const uses = await pickUses(tx);
+  const ultrafastPins = await ultrafastPinned(tx);
+  const [s, refused, connected, canEdit, ultrafast] = await together(
     switchesOf(tx),
-    pickUses(tx),
     refusedModels(tx),
     connectedCompanies(tx),
     administrator(tx, caller),
     ultrafastRuns(tx),
-    ultrafastPinned(tx),
   );
   // An Ultrafast pin where Ultrafast doesn't run (no workspace OpenAI key) runs in Fast: its row says so.
   const asFast = ultrafast ? new Set<string>() : ultrafastPins;

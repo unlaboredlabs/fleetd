@@ -648,7 +648,7 @@ const hostKeysFrom = (list: ProjectRepo[]): string[] => [
  * its row and its PRs go one way with theirs from the start. Tells its apps when that changed its mode.
  */
 export async function adoptSharedMode(tx: Tx, clock: Clock, r: ProjectRef): Promise<void> {
-  const shared = await mergeShared(tx, r);
+  const shared = await forEveryBot(tx, TRAIN, () => mergeShared(tx, r));
   if (shared === undefined || (await mergeModeOf(tx, r)) === shared.mode) return;
   await setMode(tx, clock, r, shared.mode);
 }

@@ -6,6 +6,7 @@ import { CANT_ADD, nextGoogleName, UPDATE_APP } from "fleetd/hub/google/tools";
 import { isoMs } from "fleetd/hub/store/time";
 import { ToolError } from "fleetd/shared/errors";
 import type { Service, Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 import { settleEveryBot } from "../leads/connects.ts";
 import { removed, say, show } from "../mcp_servers/sign_in.ts";
 import { forBot, get, list, put, remove, signedIn } from "../mcp_servers/store.ts";
@@ -49,7 +50,7 @@ export async function nameForNew(tx: Tx, personId: string): Promise<string> {
     const by = await underWay(tx, s.name);
     if (by === undefined || by === personId) return s.name;
   }
-  const rows = await tx<{ name: string }[]>`select distinct name from mcp_servers where starts_with(lower(name), ${NAME})`;
+  const rows = await forEveryBot(tx, "a bot's own server would hide the workspace's of its name", () => tx<{ name: string }[]>`select distinct name from mcp_servers where starts_with(lower(name), ${NAME})`.execute());
   return nextGoogleName(rows.map((r) => r.name));
 }
 

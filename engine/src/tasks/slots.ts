@@ -23,7 +23,7 @@ import type { Auto } from "fleetd/hub/slots/sizing";
 import type { Clock } from "fleetd/shared/clock";
 import type { SandboxTrouble } from "fleetd/shared/node_link";
 import { afterCommit, type Db, next, together, type Tx } from "../area.ts";
-import { type Hidden, hiddenHere, NOTHING } from "../hidden.ts";
+import { forEveryBot, type Hidden, hiddenHere, NOTHING } from "../hidden.ts";
 import { noneOfOurs } from "../leads/runs_on.ts";
 import { cantRunAgents } from "../machines/own_runners.ts";
 import { type AgentsOn, hostedRoom, pickOf, spills } from "../plugs/tasks.ts";
@@ -102,6 +102,9 @@ export const countsOn = (task: Pick<Task, "projectRef">, on: string): string =>
   task.projectRef.machineId === RUNNER_ID ? on : task.projectRef.machineId;
 
 type Continuation = Pick<Claim, "holder" | "projectRef" | "priority"> & { thread: ThreadRef; hostable: boolean };
+
+/** Why the board is read and changed for every bot, whoever asks: what it says to one who doesn't see them all is counts. */
+const EVERY_BOTS = "the slots of a computer and of the workspace are shared by all its bots";
 
 /** `own`: the task being placed. The slot already taken for it (`homeSlot`) is its own try's, never one before it. */
 async function load(tx: Tx, nowMs: number, resume?: Continuation, own?: string): Promise<{ board: Board; bots: ProjectRef[]; spill: boolean; settling: Settling; whys: Map<string, string>; pick: AgentsOn }> {
@@ -202,7 +205,7 @@ export async function needsHosted(tx: Tx, nowMs: number, task: Task, machines: M
   const machine = (await machines.runsOn?.(tx, task)) ?? task.projectRef.machineId;
   if (machine === RUNNER_ID) return true;
   if (task.projectRef.machineId === RUNNER_ID) return false; // where its bot's lead runs (`worksIn`)
-  const { board, spill, pick } = await load(tx, nowMs);
+  const { board, spill, pick } = await forEveryBot(tx, EVERY_BOTS, () => load(tx, nowMs));
   if (!spill || pick === "own_only" || board.ownMachinesOnly(task.projectRef)) return false;
   const hostable = await machines.hostable?.(tx, task, machine);
   if (!hostable) return false;
@@ -210,7 +213,7 @@ export async function needsHosted(tx: Tx, nowMs: number, task: Task, machines: M
   const paused = await machines.paused?.(tx, machine);
   if (paused && (!paused.guard || paused.brake)) return false;
   board.tick(nowMs);
-  await eligibility(tx, board, paused && { holder: task.taskId, text: paused.text });
+  await forEveryBot(tx, EVERY_BOTS, () => eligibility(tx, board, paused && { holder: task.taskId, text: paused.text }));
   const used = board.hostedState().find((state) => state.provider === HOSTED)?.running ?? 0;
   board.setHosted([{ provider: HOSTED, max: used + 1 }], PICKED[pick]);
   board.acquire(task.taskId, task.projectRef, task.kind === "review" ? "review" : "work", hostable);
@@ -332,11 +335,17 @@ async function eligibility(tx: Tx, board: Board, guard?: { holder: string; text:
  * slot, and a freed slot goes to whoever waits first, as on the hub. Nothing else of the team's board changes
  * until the transaction ends, so take it last: after the task's row, never before.
  */
-export async function change<R>(
-  tx: Tx, clock: Clock, body: (board: Board, settling: Settling, spill: boolean) => [R, boolean],
-  resume?: Continuation, guard?: { holder: string; text: string }, own?: string,
-): Promise<R> {
+export async function change<R>(tx: Tx, ...asked: Change<R>): Promise<R> {
   await next(tx, "slots");
+  return forEveryBot(tx, EVERY_BOTS, () => changed(tx, ...asked));
+}
+
+type Change<R> = [
+  clock: Clock, body: (board: Board, settling: Settling, spill: boolean) => [R, boolean],
+  resume?: Continuation, guard?: { holder: string; text: string }, own?: string,
+];
+
+async function changed<R>(tx: Tx, ...[clock, body, resume, guard, own]: Change<R>): Promise<R> {
   const nowMs = clock.now();
   const { board, spill, settling, whys, pick } = await load(tx, nowMs, resume, own);
   board.tick(nowMs);
@@ -384,9 +393,12 @@ function homeOn(board: Board, task: Task): AtHome {
  */
 export async function atHome(tx: Tx, clock: Clock, task: Task): Promise<AtHome> {
   const nowMs = clock.now();
-  const { board } = await load(tx, nowMs);
-  board.tick(nowMs);
-  await eligibility(tx, board);
+  const board = await forEveryBot(tx, EVERY_BOTS, async () => {
+    const { board } = await load(tx, nowMs);
+    board.tick(nowMs);
+    await eligibility(tx, board);
+    return board;
+  });
   return homeOn(board, task);
 }
 
@@ -534,7 +546,7 @@ const BOARD_BOTS = 50;
  * counts stay everyone's: how busy the workspace's computers are is no bot's secret, and says why an agent waits.
  */
 export async function slotBoards(tx: Tx, clock: Clock): Promise<(hidden: Hidden) => SlotState> {
-  const { board, bots } = await load(tx, clock.now());
+  const { board, bots } = await forEveryBot(tx, EVERY_BOTS, () => load(tx, clock.now()));
   board.tick(clock.now());
   const state = board.state();
   const cut = new Map([[NOTHING.text, shown(state)]]);
@@ -555,11 +567,11 @@ export async function slotBoards(tx: Tx, clock: Clock): Promise<(hidden: Hidden)
 /**
  * The team's board as the apps and `cap_set` show it (the hub's `slots(hub).state()`, its mapping from the Board's
  * own state imported), without the bots hidden from the transaction's viewer. A read: no lock is taken and nothing is
- * written.
+ * written. Nothing else may be sent on `tx` meanwhile (`forEveryBot`).
  */
 export async function slotState(tx: Tx, clock: Clock): Promise<SlotState> {
-  const [boards, hidden] = await together(slotBoards(tx, clock), hiddenHere(tx));
-  return boards(hidden);
+  const boards = await slotBoards(tx, clock);
+  return boards(await hiddenHere(tx));
 }
 
 /** A project's agents as its lead is told them (the hub's `Agents`, which the package doesn't export). */
@@ -570,10 +582,11 @@ export type Agents = { running: number; maxAgents: number; queued: number; sourc
  * its slots was last taken or freed (the hub's `slots(hub).agents(r)`). A project whose slots never moved counts from
  * the first time it is asked of, as the hub's counts from its own start: that is kept, so every instance says the
  * same moment after. No board lock is taken; a transaction that asks takes the board (`change`) before, never after.
+ * Like `slotState` it looks at every bot's rows: nothing else may be sent on `tx` meanwhile (`forEveryBot`).
  */
 export async function agentsOf(tx: Tx, clock: Clock, r: ProjectRef): Promise<Agents> {
   const nowMs = clock.now();
-  const { board } = await load(tx, nowMs);
+  const { board } = await forEveryBot(tx, EVERY_BOTS, () => load(tx, nowMs));
   board.tick(nowMs);
   const [running, queued] = board.agents(r);
   const moved = () => tx<{ moved_ms: string }[]>`select moved_ms from slot_moves where machine_id = ${r.machineId} and project_id = ${r.projectId}`;

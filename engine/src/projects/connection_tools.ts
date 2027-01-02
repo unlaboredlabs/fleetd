@@ -72,7 +72,8 @@ const users = async (tx: Tx, caller: Caller) =>
   usedBy(await namedTo(tx, caller, (await pickUses(tx)).filter((u) => connectionModel(u.model) !== undefined)));
 
 async function all(tx: Tx, caller: Caller): Promise<AiConnectionsGetOutput> {
-  const [by, can, found, card, machines] = await together(users(tx, caller), administrator(tx, caller), connections(tx), cards(tx), agentMachines(tx));
+  const by = await users(tx, caller);
+  const [can, found, card, machines] = await together(administrator(tx, caller), connections(tx), cards(tx), agentMachines(tx));
   return {
     canEdit: can !== undefined,
     connections: found.map((c) => {
@@ -206,7 +207,8 @@ async function noteRefused(out: Out, tx: Tx, c: Connection, found: ConnectionPro
 
 /** `gone` takes away `models` of `c`; answers whose picks they were, in words. */
 async function takeAway(out: Out, tx: Tx, c: Connection, models: readonly string[], gone: () => Promise<void>): Promise<string[]> {
-  const [by, rows] = await together(users(tx, out.caller), connectionModels(tx, c.id));
+  const by = await users(tx, out.caller);
+  const rows = await connectionModels(tx, c.id);
   const words = [...new Set(models.flatMap((id) => by.get(connectionModelName(c.id, id)) ?? []))];
   const lost = models.map((id) => ({ model: connectionModelName(c.id, id), was: lostWords(c, rows.find((m) => m.id === id), id) }));
   await losePicks(tx, out.clock, lost, gone, cachedServed(out.service, out.team));
@@ -222,7 +224,8 @@ export const connectionTools: NonNullable<Area["tools"]> = labelled(REMOVED, ["a
   ai_connection_models_get: async ({ tx, caller }, input) => {
     requireRole(caller, "read");
     const c = await mustGet(tx, input.connectionId);
-    const [models, by] = await together(connectionModels(tx, c.id), users(tx, caller));
+    const models = await connectionModels(tx, c.id);
+    const by = await users(tx, caller);
     return { models: models.map((m) => modelView(c.id, m, by.get(connectionModelName(c.id, m.id)))) };
   },
 

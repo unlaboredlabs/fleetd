@@ -8,6 +8,7 @@
 // `projectsUpsert` and `projectForget`, `project_get` reads `projectGet` and `projectsList`.
 import { COLORS, derived, FACES } from "fleetd/hub/projects/derived_icon";
 import { nameFor } from "fleetd/hub/repos/names";
+import { ToolError } from "fleetd/shared/errors";
 import { githubRepoOfKey, repoKeyOf, repoOfKey } from "fleetd/shared/git_host";
 import type { Merger, MergeMode, PersonRef, ProjectCreator, ProjectRef, ProjectRepo, ProjectSummary, RepoId, RepoName, RiskRules, Task } from "fleetd/contracts";
 import { botLookOf } from "fleetd/contracts";
@@ -17,6 +18,7 @@ import { DEFAULT_RISK_RULES } from "fleetd/hub/train/merge_rules";
 import { together, type Tx } from "../area.ts";
 import { deliverPendingInstructions } from "../artifacts/instructions_migration.ts";
 import { wakeRefresh } from "../artifacts/refresh_tick.ts";
+import { forEveryBot, sees } from "../hidden.ts";
 import { machineTables } from "../plugs/machines.ts";
 
 const same = (a: ProjectRef, b: ProjectRef) => a.machineId === b.machineId && a.projectId === b.projectId;
@@ -564,6 +566,16 @@ export async function addedAt(tx: Tx, m: string, workspaceRoot: string): Promise
       and not exists (select 1 from project_erases e where e.machine_id = p.machine_id and e.project_id = p.project_id)
     order by last_activity_at desc limit 1`;
   return row?.project_id;
+}
+
+/**
+ * `find`'s bot (`projectAt`, `addedAt`) for a folder about to become or hold a bot's: refused where that bot is one the
+ * asker doesn't see, which then looked free and was written over. Never says whose it is.
+ */
+export async function takenAt(tx: Tx, m: string, workspaceRoot: string, find = projectAt): Promise<string | undefined> {
+  const id = await forEveryBot(tx, "a folder is taken whosever bot has it", () => find(tx, m, workspaceRoot));
+  if (id !== undefined && !(await sees(tx, { machineId: m, projectId: id }))) throw new ToolError("invalid", "This folder is already in use.", "Pick another folder.");
+  return id;
 }
 
 /** Drops a person's references to the project from a list they keep (their sidebar order, their pins). */

@@ -9,11 +9,13 @@ import { fingerprintOf } from "fleetd/hub/vault/fields";
 import type { Instance } from "../../src/instance.ts";
 import { fetchSeam } from "../../src/artifacts/fetch.ts";
 import { type Machines, ports, type TeamBox } from "../../src/mcp_servers/ports.ts";
+import { putRow, relayTurnedAway } from "../../src/mcp_servers/sign_in.ts";
 import { get as serverGet, sessionConfig } from "../../src/mcp_servers/store.ts";
 import { VAULT_JOB } from "../../src/mcp_servers/vault_sync.ts";
 import { get as vaultGet, open as vaultOpen, vaultOf } from "../../src/vault/store.ts";
 import { sealTo } from "../../src/vault/team_keys.ts";
-import { key, mcpClient, project, type TestDb, team, startTeamPair, stopCluster } from "../harness.ts";
+import { byBot, viewing } from "../../src/viewer.ts";
+import { key, limitBot, mcpClient, project, type TestDb, team, startTeamPair, stopCluster } from "../harness.ts";
 import { older } from "../vault/fixtures.ts";
 import { signInService, type SignInService } from "./sign_in_standin.ts";
 
@@ -565,4 +567,27 @@ test("switching an existing header to a paste never drops the working token from
   expect(held.get("m2/team/full/header/Authorization")).toBe("to:0202:Bearer keep-me-working");
   const after = await one.service.db.transaction(c, (tx) => serverGet(tx, GLOBAL, "full"));
   expect(after?.headers?.[0]).toMatchObject({ kind: "vault", itemId: picked.itemId, sealedOn: [{ machineId: "m1", fingerprint: expectedFp }, { machineId: "m2", fingerprint: expectedFp }] });
+});
+
+test("a workspace's sign-in renewed for one bot's agent reaches the computer of a limited bot too", async () => {
+  const id = await team(db, "limitedtoken");
+  await project(db, id, "m1", "p1");
+  await project(db, id, "m2", "p2");
+  await limitBot(db, id, P2, ["p_aaaaaaaa"], false);
+  oauth.good.add("ref-shared");
+  const scope = GLOBAL;
+  const print = (token: string) => fingerprintOf(`Bearer ${token}`);
+  const sealedOn = ["m1", "m2"].map((machineId) => ({ machineId, fingerprint: print("acc-old") }));
+  await one.service.db.transaction(id, async (tx) => {
+    const data = { scope, name: "shared", roles, enabled: true, transport: { type: "http", url: `${oauth.url}/mcp` }, headers: [{ name: "Authorization", kind: "secret", sealedOn }], oauth: { status: "connected" }, updatedAt: new Date(now).toISOString() };
+    await tx`insert into mcp_servers (machine_id, project_id, name, data) values ('', '', 'shared', ${data}::jsonb)`;
+    const client = { issuer: oauth.url, authorizationEndpoint: `${oauth.url}/authorize`, tokenEndpoint: `${oauth.url}/token`, clientId: "fleetd-client", redirectUri: "http://127.0.0.1/oauth/callback", resource: `${oauth.url}/mcp` };
+    const text = (value: string) => new TextEncoder().encode(value);
+    await putRow(tx, { scope, name: "shared", record: { client, expiresMs: now + 3_600_000, pushed: true }, access: text("acc-old"), refresh: text("ref-shared") } as never);
+  });
+  // The open bot's agent was turned away with the token it has: renewed for that bot, which doesn't see the limited one.
+  expect(await viewing(byBot(P1), () => relayTurnedAway(one.service, id, scope, "shared", print("acc-old"), false))).toBe("yes");
+  const renewed = `Bearer acc-${oauth.current.slice("ref-".length)}`;
+  expect(held.get("m1/team/shared/header/Authorization")).toEndWith(renewed);
+  expect(held.get("m2/team/shared/header/Authorization")).toEndWith(renewed);
 });

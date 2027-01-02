@@ -27,6 +27,7 @@ import { ToolError } from "fleetd/shared/errors";
 import type { Run, Service, Tx } from "../area.ts";
 import { getOn as browserSession, runsOn } from "../browser/store.ts";
 import { recordActivity, vaultRefusalWake } from "../chat/activity.ts";
+import { forEveryBot } from "../hidden.ts";
 import { wakeLead } from "../leads/lead_wakes.ts";
 import { machineBoxKey } from "../link/area.ts";
 import { failure } from "../log.ts";
@@ -134,11 +135,11 @@ async function fillsForItem(tx: Tx, itemId: string, r: ProjectRef, now: number):
   return Number(x?.n ?? 0);
 }
 
-/** Fills a browser host made in the last hour (the hub's audit `fillsOnHost`). */
+/** Fills a browser host made in the last hour, for any bot (the hub's audit `fillsOnHost`). */
 async function fillsOnHost(tx: Tx, host: string, now: number): Promise<number> {
-  const [x] = await tx<{ n: string }[]>`
+  const [x] = await forEveryBot(tx, "a computer's hourly fills are counted over all its bots", () => tx<{ n: string }[]>`
     select count(*) as n from vault_audit where at_ms > ${now - HOUR_MS} and action in ('fill', 'purchase') and outcome <> 'refused'
-      and data ->> 'host' = ${host}`;
+      and data ->> 'host' = ${host}`.execute());
   return Number(x?.n ?? 0);
 }
 

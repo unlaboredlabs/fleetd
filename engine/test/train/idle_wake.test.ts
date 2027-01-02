@@ -3,12 +3,13 @@
 // person's review, resolved thread or merge, a label, a check that ended). A team without a train there, another
 // repository, or another event wakes nothing.
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { awakeBeat } from "../../src/awake.ts";
 import type { Deps } from "../../src/github/app.ts";
 import { githubArea } from "../../src/github/area.ts";
 import type { Sealing } from "../../src/github/sealing.ts";
 import type { Instance } from "../../src/instance.ts";
 import { open, seal } from "../../src/vault/team_keys.ts";
-import { BASE_DOMAIN, database, instance, type TestDb, team, stopWith } from "../harness.ts";
+import { BASE_DOMAIN, database, instance, limitBot, project, type TestDb, team, stopWith } from "../harness.ts";
 import { bound, type StandIn, standIn } from "../github/standin.ts";
 
 const sealing: Sealing = { seal, open };
@@ -73,4 +74,19 @@ test("a PR's review, resolved thread, merge, checks or status on GitHub wake eac
   expect(await deliver("pull_request", { action: "opened", installation: { id: 21 } })).toBe(204);
   expect(await deliver("push", { ref: "refs/heads/main", installation: { id: 21 }, repository: { full_name: "acme/web" } })).toBe(204);
   expect([await awake(still), await parked(still)]).toEqual([false, 1]);
+});
+
+test("a limited bot's pull request in the middle of its merge keeps an idle team's timers running, as an open bot's does", async () => {
+  for (const limited of [false, true]) {
+    const id = await idleTeam(`merging-${limited}`, "acme/web");
+    const { projectRef } = await project(db, id, "m", "p");
+    await db.admin`insert into changes (team_id, n, train_order, repo, pr_number, state, machine_id, project_id, data) values (${id}, 1, 1, 'acme/web', 1, 'merging', 'm', 'p', '{}'::jsonb)`;
+    if (limited) await limitBot(db, id, projectRef, [], false);
+    await db.admin`update jobs set due_at = now() where team_id = ${id} and kind = 'train.step'`;
+    await db.admin`insert into jobs (team_id, kind, data, due_at) values (${id}, 'tasks.watchdog', '{}', now())`;
+    await db.admin`update team_awake set until = now() - interval '1 minute' where team_id = ${id}`;
+    await awakeBeat(one.service, []);
+    await one.jobs();
+    expect([limited, await parked(id)]).toEqual([limited, 0]);
+  }
 });

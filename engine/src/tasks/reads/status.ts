@@ -51,13 +51,14 @@ export function slotBoard(caller: Caller, board: SlotState): SlotState {
 
 export async function fleetdStatus({ tx, caller, clock, service }: Call, sources: Sources): Promise<FleetdStatusOutput> {
   // Independent reads sent together, in this order on the transaction's connection: the cursor first, as before.
-  const [cursor, machineRows, all, notify, board] = await together(
+  const [cursor, machineRows, all, notify] = await together(
     head(tx),
     tx<{ data: Machine }[]>`select data from machines order by machine_id`,
     sources.projects(tx, { shown: true }),
     sources.notify(tx, clock),
-    sources.slots(tx, clock),
   );
+  // By itself: it counts every bot's agents, the hidden ones' too.
+  const board = await sources.slots(tx, clock);
   const machines = machineRows.map((row) => row.data).filter((m) => allows(caller, "read", m.machineId));
   const readable = (p: { machineId: string; projectId: string }) => allows(caller, "read", p.machineId);
   // The apps also use the snapshot to restore archived bots. Agents read a shorter answer as text.

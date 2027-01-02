@@ -13,13 +13,18 @@ import { renewDue } from "./sign_in.ts";
 import { every, valuesOf } from "./store.ts";
 import { syncVault } from "./vault_sync.ts";
 import { carry } from "../vault/carried.ts";
+import { bySystem, viewing } from "../viewer.ts";
 
 /**
  * Brings the hosted machine's keys of the team's bots' servers to what their agents there get now. The servers are
  * brought up at the same time, each on its own: a launch waits for the slowest, not for their sum. A team server's
  * renewal that fails is thrown once every server is done, the first in the list's order, as when they went one by one.
+ * It looks at every bot's agents there, whoever's launch it is for: a limited bot's would lose its keys else.
  */
-export async function toHosted(service: Service, team: string): Promise<void> {
+export const toHosted = (service: Service, team: string): Promise<void> =>
+  viewing(bySystem("fleetd's computers keep the keys of every bot with an agent there"), () => allToHosted(service, team));
+
+async function allToHosted(service: Service, team: string): Promise<void> {
   await carry(service, team);
   const [servers, there] = await service.db.transaction(team, async (tx) => {
     const all = await every(tx);

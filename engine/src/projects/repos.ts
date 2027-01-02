@@ -23,7 +23,7 @@ import { end } from "./clones.ts";
 import { boxCanFetch, checkout, cloneTarget, type Ctx, inspectCheckout, inTx, linkOf, nodeCall, READ_TIMEOUT_MS, readRepo, remoteRepo, repoOf, requireRepoNode, unreadFix } from "./discover.ts";
 import { botFolder } from "../plugs/machines.ts";
 import { adoptSharedMode, issuesSince, repoNamed, settleTrains } from "./settings.ts";
-import { projectAt, projectGet, projectNamed, repos, scopeOf } from "./store.ts";
+import { projectGet, projectNamed, repos, scopeOf, takenAt } from "./store.ts";
 import { recordActivity, repoFailedWake, repoUnreachedWake } from "../chat/activity.ts";
 import { held } from "../chat/messages.ts";
 import { LEAD_MESSAGE_JOB } from "../chat/ports.ts";
@@ -225,7 +225,7 @@ export async function addTo(c: Ctx, input: ProjectRepoAddInput, hooks: AddHooks)
   await requireRepoNode(c, m);
   if (input.path !== undefined) {
     const path = stripSlash(input.path);
-    const at = await inTx(c, (tx) => projectAt(tx, m, path));
+    const at = await inTx(c, (tx) => takenAt(tx, m, path));
     if (at === r.projectId) throw ownDirectory(path);
     const facts = await gitCheckout(c, m, path);
     const there = at === undefined ? undefined : { machineId: m, projectId: at };
@@ -394,7 +394,7 @@ export async function attachCheckout(
   // Again, for a clone that ends after the project was removed or archived.
   const existing = await inTx(c, async (tx) => {
     await known(tx, r, true);
-    const there = await projectAt(tx, m, path);
+    const there = await takenAt(tx, m, path);
     if (there === r.projectId) throw ownDirectory(path);
     if (there === undefined) return there;
     const checkout = { machineId: m, projectId: there };
