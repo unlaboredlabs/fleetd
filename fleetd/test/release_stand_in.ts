@@ -4,7 +4,8 @@
 // file the shell itself makes: uutils' `mkdir` can call a directory its own that another made just before.
 
 /** Shell functions for a stand-in `gh` (sh or bash; needs jq). `release_assets <dir>` answers `release view --json
- * assets`; `release_asset_api -X PATCH <address> -f name=<name>` and `… -X DELETE <address>` answer `gh api`. */
+ * assets`; `release_asset_api -X PATCH <address> -f name=<name>` and `… -X DELETE <address>` answer `gh api`.
+ * With `GONE`, a directory, deleted files go there: their addresses are never another file's. */
 export const RELEASE_ASSETS = `
 alone() { until (set -C; : > "$1.lock") 2>/dev/null; do sleep 0.01; done; }
 release_assets() (
@@ -21,7 +22,7 @@ release_asset_api() (
   alone "$dir"; trap 'rm "$dir.lock"' EXIT
   found="$(find "$dir" -type f -inum "\${3##*#}")"
   [ -n "$found" ] || { echo "HTTP 404: Not Found" >&2; exit 1; }
-  if [ "$2" = DELETE ]; then rm "$found"; exit; fi
+  if [ "$2" = DELETE ]; then if [ -n "\${GONE:-}" ]; then mv "$found" "$GONE/"; else rm "$found"; fi; exit; fi
   [ ! -e "$dir/\${5#name=}" ] || { echo "HTTP 422: Validation Failed, already_exists" >&2; exit 1; }
   mv "$found" "$dir/\${5#name=}"
 )

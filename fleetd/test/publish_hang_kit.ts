@@ -155,6 +155,8 @@ export function releasesAt(name: string, feeds = false) {
     GH_TOKEN: "x",
     ROLLOUT_SETTLE_MS: "0",
     ROLLOUT_GH_RETRY_MS: "0",
+    // A killed call's turn (replace.sh), which the next one waits out.
+    TURN_S: "1",
   };
   const git = (...args: string[]) => Bun.spawnSync(["git", ...args], { cwd: dir, env }).stdout.toString().trim();
   git("init", "-q", "-b", "main");

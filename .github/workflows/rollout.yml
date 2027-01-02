@@ -18,8 +18,9 @@
 # build=<that SHA-256> (.github/release/renderer-withdraw.sh; no app takes it again, and one on it goes back). With dry_run, a flag reads the rollout as it is,
 # says what each write would be and which feeds and stages would move, and changes nothing: a drill before launch
 # day, `-f action=halt -f build=<the newest build> -f dry_run=true`. A flag has no
-# concurrency group: a queued run would cancel a waiting one and drop its halt; each write reads rollout.json back
-# instead. Only the ticker has one, which never cancels the ticker running. A start that waits behind it gives its
+# concurrency group: a queued run would cancel a waiting one and drop its halt; each write goes up only over the very
+# list it was made from instead, and starts over when another run wrote since (rollout.ts updateJson). Only the ticker
+# has one, which never cancels the ticker running. A start that waits behind it gives its
 # waiting place to the next one (GitHub keeps one waiting run per group), so while main keeps merging, Actions lists
 # run after run as cancelled: those are waiting starts, never the ticker, which ticks with main's newest code anyway.
 name: Rollout
