@@ -7,10 +7,12 @@ import { attachEbadf, closeLongFd, IN, inotify, inspectEbadf, longFd, tagError, 
 
 /** How much may have changed: rights and times, what a name stands for, a file's bytes, or those with the same time. */
 export const TOUCHED = 0;
-export const NAMED = 1;
-export const WRITTEN = 2;
-export const MAPPED = 3;
-export type Change = typeof TOUCHED | typeof NAMED | typeof WRITTEN | typeof MAPPED;
+/** Check as for a changed name, but only because the file was open or notices overflowed. */
+export const CHECK = 1;
+export const NAMED = 2;
+export const WRITTEN = 3;
+export const MAPPED = 4;
+export type Change = typeof TOUCHED | typeof CHECK | typeof NAMED | typeof WRITTEN | typeof MAPPED;
 
 const CHANGED = IN.MODIFY | IN.ATTRIB | IN.CLOSE_WRITE | IN.MOVED_FROM | IN.MOVED_TO | IN.CREATE | IN.DELETE;
 /** It was closed, or no notice under this name will say so. */
@@ -166,7 +168,10 @@ export class Notices {
   }
 
   add(path: string, change: Change): void {
-    this.paths.set(path, Math.max(change, this.paths.get(path) ?? 0) as Change);
+    const before = this.paths.get(path);
+    // A check still needs the full lookup, and mustn't hide a reported metadata change.
+    if ((before === TOUCHED && change === CHECK) || (before === CHECK && change === TOUCHED)) change = NAMED;
+    this.paths.set(path, Math.max(change, before ?? 0) as Change);
   }
 
   /** A folder of ours got this name just now. */
@@ -225,7 +230,7 @@ export class Notices {
           this.#open.clear();
           for (const [root, times] of this.ignored) {
             times.last = now;
-            this.add(root, NAMED);
+            this.add(root, CHECK);
           }
         } else if (mask & IN.IGNORED) this.#folders.delete(wd);
         else {
