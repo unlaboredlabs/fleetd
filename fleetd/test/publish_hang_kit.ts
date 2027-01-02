@@ -358,3 +358,12 @@ export function offers(p: Published, build: string) {
 
 /** A call that never comes back once the signed list is up and the plain one isn't. */
 export const afterSigned = "before 99 release upload edge */next-*-rollout.json";
+/** Nightly's checksums are those of the files it holds. */
+export const nightlyMatches = (p: Published) => {
+  const files = p.releases.nightly!;
+  const lines = [...files.SHA256SUMS!.matchAll(/^(\S+) {2}(\S+)$/gm)];
+  expect(lines.length).toBeGreaterThan(0);
+  for (const [, sum, file] of lines) expect([file, sum]).toEqual([file, new Bun.CryptoHasher("sha256").update(Buffer.from(files[file!] ?? "", "latin1")).digest("hex")]);
+};
+/** Two builds that both built the app of one change (`inOrder`). */
+export const sideBySide = ["0.9.12 files", "0.9.13 files", "0.9.12 out", "0.9.13 out"];
