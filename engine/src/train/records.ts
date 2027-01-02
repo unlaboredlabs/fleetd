@@ -18,6 +18,7 @@ import { TRAIN_CONTEXT } from "fleetd/hub/train/text";
 import { prKey } from "fleetd/hub/reviews/verdict_input";
 import { next, type Tx } from "../area.ts";
 import { together } from "../db.ts";
+import { forEveryBot } from "../hidden.ts";
 
 export { parsePrUrl };
 export { DRAFT, errorText, HEAD_STATES, isDraft, type ListFilter, QUEUED_STATES, TERMINAL_STATES, type TrainRow } from "fleetd/hub/train/states";
@@ -68,10 +69,10 @@ export async function create(tx: Tx, change: Change): Promise<Change> {
   const repo = change.repo.toLowerCase();
   const n = await next(tx, "changes");
   const made: Change = { ...change, repo, changeId: `X${n}` };
-  await tx`
+  await forEveryBot(tx, "a repo's train is one line of every bot's pull requests", () => tx`
     insert into changes (n, repo, pr_number, state, machine_id, project_id, train_order, data)
     values (${n}, ${repo}, ${made.prNumber}, ${made.state}, ${made.projectRef.machineId}, ${made.projectRef.projectId},
-      (select coalesce(max(train_order), 0) + 1 from changes where repo = ${repo}), ${made}::jsonb)`;
+      (select coalesce(max(train_order), 0) + 1 from changes where repo = ${repo}), ${made}::jsonb)`);
   return made;
 }
 

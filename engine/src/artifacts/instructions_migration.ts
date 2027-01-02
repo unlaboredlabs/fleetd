@@ -4,6 +4,7 @@
 import type { ProjectRef } from "fleetd/contracts";
 import { INDEX_FILE, linesOf, USER_FILE } from "fleetd/hub/memory/target";
 import type { Tx } from "../area.ts";
+import { forEveryBot } from "../hidden.ts";
 
 /** Marker stored in prompt_overrides.base for multi-person shared rules waiting on a team's first bot. */
 const DEFERRED_TEAM = "deferred:team";
@@ -82,6 +83,8 @@ export async function migrateInstructionsToMemory(
   return false;
 }
 
+type Pending = { machine_id: string; project_id: string; text: string; base: string | null };
+
 /**
  * Drains any pending instructions rows in prompt_overrides into memory_files:
  * - Deferred multi-person team rules (base='deferred:team') always go to every bot's MEMORY.md once a bot exists,
@@ -90,9 +93,13 @@ export async function migrateInstructionsToMemory(
  *   migrated into memory_files and removed.
  */
 export async function deliverPendingInstructions(tx: Tx, now: number): Promise<void> {
-  const rows = await tx<{ machine_id: string; project_id: string; text: string; base: string | null }[]>`
+  const rows = await tx<Pending[]>`
     select machine_id, project_id, text, base from prompt_overrides where id = 'instructions' order by machine_id, project_id for update`;
   if (rows.length === 0) return;
+  await forEveryBot(tx, "the workspace's old instructions go to every bot", () => deliver(tx, rows, now));
+}
+
+async function deliver(tx: Tx, rows: readonly Pending[], now: number): Promise<void> {
   const bots = (
     await tx<{ machine_id: string; project_id: string }[]>`
       select machine_id, project_id from projects order by machine_id, project_id`

@@ -17,7 +17,8 @@ import { STAND_INS } from "../../src/projects/seams.ts";
 import { lockSettings } from "../../src/projects/picks.ts";
 import { giveRules } from "../../src/projects/setups.ts";
 import { repos } from "../../src/projects/store.ts";
-import { instance, key, mcpClient, project, type TestDb, team, startPair, beatAll, stopCluster } from "../harness.ts";
+import { byBot, viewing } from "../../src/viewer.ts";
+import { instance, key, mcpClient, project, type TestDb, team, startPair, beatAll, limitBot, stopCluster } from "../harness.ts";
 import { clock, fresh, NOW, type TestTeam, until } from "../link/fixtures.ts";
 import { type Answer, online, session, snapshot } from "../tasks/machine.ts";
 
@@ -374,6 +375,54 @@ test("lines already about models show word for word with where they are; only th
   expect(await t.mine("reviews")).toBe("- Reviewers think at xhigh effort\n");
   // Into a memory left empty too.
   for (const r of [SHOP, BLOG]) expect(await t.lines(r)).toContain("- Reviews run on opus at max");
+});
+
+test("a limited bot the admin isn't on gives the rules up and gets its replaced lines back too, and nobody is told of it", async () => {
+  const t = await a(["claude", "openai"], "two");
+  await t.bot(BLOG, "Blog");
+  const line = "Reviews run on opus at max";
+  const on = async () => {
+    await t.write(BLOG, `- ${line}\n`);
+    await t.set("claude-openai", (await t.preview("claude-openai")).conflicts.map((c) => c.id));
+    expect(await t.lines(BLOG)).toEqual(bullets(rulesOf("claude-openai")));
+    await limitBot(db, t.id, BLOG, ["p-mem"]);
+  };
+  await on();
+  const off = [await t.preview(null), await t.set(null)];
+  expect(await t.lines(BLOG)).toEqual([`- ${line}`]);
+
+  // Over to another: the old rules go, the line stays out, and the new rules come as its lead starts.
+  await limitBot(db, t.id, BLOG);
+  await on();
+  const over = [await t.preview("openai"), await t.set("openai")];
+  expect(await t.lines(BLOG)).toEqual([]);
+  await viewing(byBot(BLOG), () => one.service.db.transaction(t.id, (tx) => giveRules(tx, t.id, clock, BLOG)));
+  expect(await t.lines(BLOG)).toEqual(bullets(rulesOf("openai")));
+  const last = await t.set(null);
+  expect(await t.lines(BLOG)).toEqual([`- ${line}`]);
+  expect(JSON.stringify([off, over, last])).not.toMatch(new RegExp(`blog|${line}`, "i"));
+});
+
+test("a limited bot's full memory keeps the setup on, and the refusal says neither its file nor its size", async () => {
+  const t = await a(["claude"], "two");
+  await t.bot(BLOG, "Blog");
+  await db.admin`insert into memory_settings (team_id, key, value) values (${t.id}, 'topic', 1000)`;
+  const topic = async (text: string) =>
+    void (await db.admin`insert into memory_files (team_id, machine_id, project_id, person_id, name, text, updated_ms)
+      values (${t.id}, ${M}, 'blog', '', 'quarterplan.md', ${text}, 0)
+      on conflict (team_id, machine_id, project_id, person_id, name) do update set text = excluded.text`);
+  await topic("- Reviews run on opus at max\n");
+  await t.set("claude", (await t.preview("claude")).conflicts.map((c) => c.id));
+  await topic(`- ${"x".repeat(995)}\n`);
+  await limitBot(db, t.id, BLOG, ["p-mem"]);
+
+  const before = await t.stored();
+  const refused = (await t.set(null).catch((error: unknown) => error)) as Error;
+  expect(refused).toBeInstanceOf(Error);
+  expect(refused.message).toContain("A bot's memory has no room for the lines the setup replaced there. Nothing was changed.");
+  expect(refused.message).not.toMatch(/blog|quarterplan|\d/i);
+  expect(await t.stored()).toEqual(before);
+  for (const r of [SHOP, BLOG]) expect(await t.lines(r)).toEqual(expect.arrayContaining(bullets(rulesOf("claude"))));
 });
 
 test("what goes back to another person's own memory is counted, never shown, to a second admin", async () => {

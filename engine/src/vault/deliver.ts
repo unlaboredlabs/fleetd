@@ -43,6 +43,7 @@ import { acquireLease, addJob, failure, outsideJob, releaseLease, type Run, type
 import { sinkSettled } from "../chat/requests.ts";
 import { guests, guestsOn } from "../machines/guests.ts";
 import { toHosted } from "../mcp_servers/hosted.ts";
+import { forEveryBot } from "../hidden.ts";
 import { links, machineBoxKey, machineIds, machineLink } from "../link/area.ts";
 import { workstreamsList } from "../orders/workstreams.ts";
 import { orderEnvForget, orderEnvSave } from "../projects/order_env.ts";
@@ -614,7 +615,11 @@ export async function reconcileAll(tx: Tx): Promise<void> {
  * machine for all bots). An offline one catches up when it links. A change of who uses it passes the row as it was
  * too, so the bots it no longer reaches lose it.
  */
-export async function redeliver(tx: Tx, ...rows: Pick<ItemRow, "kind" | "machineId" | "meta">[]): Promise<void> {
+export const redeliver = (tx: Tx, ...rows: Changed[]): Promise<void> => forEveryBot(tx, "a changed variable goes wherever a bot that uses it runs", () => tellMachines(tx, rows));
+
+type Changed = Pick<ItemRow, "kind" | "machineId" | "meta">;
+
+async function tellMachines(tx: Tx, rows: Changed[]): Promise<void> {
   const env = rows.filter((row) => row.kind === "env");
   if (env.length === 0) return;
   if (env.some((row) => usedByOf(row.meta) === "all")) return await reconcileAll(tx);
