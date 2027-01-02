@@ -722,7 +722,10 @@ export async function labelIdsOf(tx: Tx, text: string): Promise<number[]> {
   return (await tx<{ id: string }[]>`select id from time_labels where text = ${text}`).map((r) => Number(r.id));
 }
 
-/** Spans overlapping `[since, until)` that match, by id after `afterId`, at most `limit`. Open spans are cut at `until`. */
+/**
+ * Spans overlapping `[since, until)` that match, by id after `afterId`, at most `limit`. Open spans are cut at `until`.
+ * Only what the asker sees: a filter without a bot asks for the work of every bot its reader sees.
+ */
 export async function readMeta(tx: Tx, f: Filter, limit: number, tryThroughId?: number): Promise<[Row, Meta][]> {
   const until = f.untilMs;
   let rows = await tx.unsafe<SpanRow[]>(...readQuery(f, limit, tryThroughId));

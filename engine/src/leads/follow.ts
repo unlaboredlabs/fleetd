@@ -734,7 +734,8 @@ export const REPO_REASON = "its repo was removed from the bot";
 
 /**
  * The live tasks whose repo is no longer in any project (the hub's `endRemovedRepos`), in the caller's transaction:
- * each is cancelled by a job once it commits, with no transaction open while its machine stops it. Their ids.
+ * each is cancelled by a job once it commits, with no transaction open while its machine stops it. The ids of those the
+ * caller sees.
  */
 export async function endRemovedRepos(tx: Tx): Promise<string[]> {
   const gone = await forEveryBot(tx, "a repo that is gone is gone for every bot", async () => {
@@ -751,7 +752,9 @@ export async function endRemovedRepos(tx: Tx): Promise<string[]> {
     ended.set(key, at);
   }
   for (const { r, ids } of ended.values()) await addJob(tx, CANCEL_JOB, { projectRef: r, reason: `Cancelled: ${REPO_REASON}.`, taskIds: ids });
-  return [...ended.values()].flatMap((e) => e.ids);
+  const ids = [...ended.values()].flatMap((e) => e.ids);
+  const seen = new Set((await tx<{ id: string }[]>`select 'T' || n as id from tasks where 'T' || n = any(${tx.array(ids, "text")})`).map((row) => row.id));
+  return ids.filter((id) => seen.has(id));
 }
 
 /** Ends a removed project's live work: its tasks cancelled, its open orders stopped. A project still there is left. */

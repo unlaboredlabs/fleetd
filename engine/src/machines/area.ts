@@ -33,7 +33,7 @@ const BUSY = everyBot("how busy a computer is counts every bot on it, and names 
 
 export const area: Area = {
   name: "machines",
-  tools: labelled(REMOVED, ["machine_remove"], labelled(BUSY, ["machine_roles", "machine_roles_set"], {
+  tools: labelled(REMOVED, ["machine_remove"], labelled(BUSY, ["antigravity_status", "machine_roles", "machine_roles_set"], {
     machine_join: machineJoin,
     machine_claude_login: machineClaudeLogin,
     machine_antigravity_login: machineAntigravityLogin,

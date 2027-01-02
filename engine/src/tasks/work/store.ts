@@ -132,6 +132,7 @@ type OtherRepo = { repo_key: string | null; base: string | null };
  * The live tasks whose work lands on the scope: of each of its projects (`projectsIn`), in that order, the newest
  * `limit` in `states`, newest first, and of those the ones on it, as `scopeOfTask` says for each. One statement,
  * however many projects and tasks there are.
+ * Only what the asker sees: an agent is told of the work beside its own that its bot sees.
  */
 export async function tasksIn(tx: Tx, scope: WorkScope, states: readonly string[], limit: number): Promise<Task[]> {
   const rows = await tx<{ data: Task; other: OtherRepo | null; own_key: string | null; own_base: string | null }[]>`
@@ -152,7 +153,10 @@ export async function tasksIn(tx: Tx, scope: WorkScope, states: readonly string[
     .map((r) => r.data);
 }
 
-/** The scope's projects' Changes not in `ended`, among each project's newest `limit`: by project, then newest first. */
+/**
+ * The scope's projects' Changes not in `ended`, among each project's newest `limit`: by project, then newest first.
+ * Only what the asker sees: an agent is told of the work beside its own that its bot sees.
+ */
 export async function changesIn(tx: Tx, scope: WorkScope, ended: readonly string[], limit: number): Promise<Change[]> {
   const rows = await tx<{ data: Change }[]>`
     select c.data from (${inScopeProjects(tx, scope)}) p

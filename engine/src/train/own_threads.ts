@@ -15,6 +15,7 @@ import type { ChangeThreadsBackend } from "./threads.ts";
 const who = (caller: Caller, taskId?: string): ChangeWho =>
   isHuman(caller) && caller.person ? { person: caller.person } : { agent: { title: caller.name, ...(taskId && { taskId }) } };
 
+/** Only what the asker sees: a change's threads go to whoever sees the change. */
 async function list(tx: Tx, repo: string, number: number): Promise<ChangeThread[]> {
   const rows = await tx<{ data: ChangeThread; moved: boolean }[]>`
     select data, revision is null or revision is distinct from coalesce(landing_sha, tip) as moved

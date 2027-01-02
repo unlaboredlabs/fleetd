@@ -51,6 +51,7 @@ import { webAddress } from "../web/origin.ts";
 import { acquireLease, addJob, append, type Call, perInstance, releaseLease, type Service, type Tx } from "../area.ts";
 import { type ChatActivityTone, connectionBrokenWake } from "../chat/activity.ts";
 import { forEveryBot } from "../hidden.ts";
+import { forAll } from "../seeing.ts";
 import { settleEveryBot } from "../leads/connects.ts";
 import { callsAs } from "../plugs/own.ts";
 import * as oauth from "./oauth.ts";
@@ -874,7 +875,8 @@ async function movers(tx: Tx, own: McpServer | undefined, also: McpScope, name: 
 /** Whether the bot's sign-in of `server` (at `scope`) is one `toTeam` moves now: read with no lock, as a job's look. */
 export async function movesToTeam(tx: Tx, scope: McpScope, server: McpServer | undefined): Promise<boolean> {
   if (scope.kind !== "project" || !server || !teamable(server)) return false;
-  const now = await movers(tx, await serverGet(tx, TEAM, server.name), scope, server.name, false);
+  const own = await serverGet(tx, TEAM, server.name);
+  const now = await forEveryBot(tx, "which sign-in becomes the team's goes by every bot's", () => movers(tx, own, scope, server.name, false));
   return now?.theirs.some((s) => sameScope(s.scope, scope)) ?? false;
 }
 
@@ -888,7 +890,7 @@ export async function movesToTeam(tx: Tx, scope: McpScope, server: McpServer | u
  * meanwhile; the hand-over to the machines runs after, under the team's. `by`, the person whose sign-in opens on
  * `also`, is the team server's connector. The team's server when `also`'s is now the team's, else undefined.
  */
-export async function toTeam(service: Service, team: string, also: McpScope, name: string, by?: string): Promise<McpServer | undefined> {
+export const toTeam = forAll("a sign-in that becomes the team's takes the place of every bot's", async (service: Service, team: string, also: McpScope, name: string, by?: string): Promise<McpServer | undefined> => {
   const { db } = service;
   const pick = await db.transaction(team, async (tx) => movers(tx, await serverGet(tx, TEAM, name), also, name));
   if (!pick || pick.theirs.length === 0) return undefined;
@@ -932,7 +934,7 @@ export async function toTeam(service: Service, team: string, also: McpScope, nam
   const done = pick.keep ? await leased(service, team, pick.keep.scope, name, 25_000, move) : await move();
   await renewDue(service, team, TEAM, name);
   return done === true ? db.transaction(team, (tx) => serverGet(tx, TEAM, name)) : undefined;
-}
+});
 
 /** A machine that keeps the server's token (`machinesOf`) but isn't recorded holding one: a bot's first machine, or
  * the hosted machine. */

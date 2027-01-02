@@ -4,7 +4,6 @@
 //
 // The hub scans its event log forward in pages from 1000 events back; here one query reads the attention events
 // among the team's last 1000.
-// Only what the asker sees: what needs somebody is said of the bots of whoever asks.
 import { cap } from "fleetd/hub/api/refusals";
 import type { FleetdStatusOutput, HubEvent, Machine, ProjectChatState, SlotState } from "fleetd/contracts";
 import { allows, type Call, type Caller, isHuman, together, type Tx } from "../../area.ts";
@@ -22,13 +21,13 @@ const ATTENTION_LOOKBACK = 1000;
 /** Events without a machine are the whole team's, and every key reads them. */
 const canRead = (caller: Caller, event: HubEvent) => event.machineId === undefined || allows(caller, "read", event.machineId);
 
-/** The team's newest event's number; 0 for none. */
+/** The team's newest event's number; 0 for none. Only what the asker sees: it says up to where they have read what they see. */
 export async function head(tx: Tx): Promise<number> {
   const [row] = await tx<{ seq: string | null }[]>`select max(seq) as seq from events`;
   return Number(row?.seq ?? 0);
 }
 
-/** The latest attention events the caller may see, oldest first. */
+/** The latest attention events the caller may see, oldest first. Only what the asker sees: what needs somebody is said of the bots of whoever asks. */
 async function attention(tx: Tx, caller: Caller, cursor: number): Promise<HubEvent[]> {
   const rows = await tx<{ seq: string; data: Omit<HubEvent, "seq"> }[]>`
     select seq, data from events where seq > ${Math.max(0, cursor - ATTENTION_LOOKBACK)} and seq <= ${cursor}
@@ -50,6 +49,7 @@ export function slotBoard(caller: Caller, board: SlotState): SlotState {
   };
 }
 
+/** Only what the asker sees: the chats in the list are of the bots of whoever asks. */
 export async function fleetdStatus({ tx, caller, clock, service }: Call, sources: Sources): Promise<FleetdStatusOutput> {
   // Independent reads sent together, in this order on the transaction's connection: the cursor first, as before.
   const [cursor, machineRows, all, notify] = await together(

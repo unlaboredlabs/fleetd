@@ -519,6 +519,7 @@ type Sharers = { others: { ref: ProjectRef; title: string }[]; firstKey?: string
 /**
  * The other live bots that hold one of the project's GitHub repos (the hub's `sharers`): never a checkout one of them
  * holds, nor an archived bot. They share that repo's merge train, so its merge mode.
+ * Only what the asker sees: settings name to their reader the bots that share a repo; what changes those runs for every bot.
  */
 async function sharerRows(tx: Tx, r: ProjectRef, knownRepos?: ProjectRepo[]): Promise<Sharers> {
   const keys = hostKeysFrom(knownRepos ?? (await repos.of(tx, r)));

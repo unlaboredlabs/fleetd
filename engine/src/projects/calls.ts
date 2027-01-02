@@ -801,7 +801,7 @@ async function restore(c: Ctx, caller: Caller, r: ProjectRef, before: Before, pi
         const repo = await repos.byName(tx, r, before.repo);
         if (!repo) return { repo, forget: false };
         await removeFrom(tx, c, r, repo.name);
-        return { repo, forget: before.created && (await repos.holders(tx, repo.checkout)).length === 0 };
+        return { repo, forget: before.created && !(await repos.held(tx, repo.checkout)) };
       });
       if (!repo) return "It was already out of the bot.";
       // A checkout the add made a project of the machine is forgotten again; its files stay.

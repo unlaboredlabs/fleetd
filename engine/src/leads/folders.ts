@@ -19,6 +19,7 @@ import { RUNNER_ID } from "fleetd/shared/sandbox";
 import { FOLDER_NOT_EMPTY, type SessionCall } from "fleetd/shared/sessions";
 import { failure, type Job, outsideJob, type Service, type Tx } from "../area.ts";
 import { objects } from "../artifacts/objects.ts";
+import { forEveryBot } from "../hidden.ts";
 import { machineLink } from "../link/area.ts";
 import { cloneCall, CLONE_TIMEOUT_MS, SCAN_TIMEOUT_MS } from "../projects/discover.ts";
 import { stillKept } from "../projects/erase.ts";
@@ -103,7 +104,8 @@ export async function heldFolder(tx: Tx, projectId: string, on: string): Promise
 const besideAt = (projectId: string, kind: "old" | "new", on: string, key: string) => [...botAt(projectId), kind, on, key].join("/");
 
 /** The folders on `on` that another took the place of when the repo `projectId` was put back there: what is only in them
- * stays only there. */
+ * stays only there.
+ * Only what the asker sees: whoever asks for a repo sees a bot that has it, and with it the repo's folders. */
 export const earlierFolders = async (tx: Tx, projectId: string, on: string): Promise<string[]> =>
   (await tx<{ path: string }[]>`select copies #>> '{0,path}' as path from hosted_copies where starts_with(at, ${besideAt(projectId, "old", on, "")}) order by at`).map((row) => row.path);
 
@@ -516,8 +518,8 @@ export async function ensureOnOwnMachine(
           where machine_id = ${on} and project_id = ${projectId}`;
         return row?.path ? { path: row.path, title: row.title ?? name } : undefined;
       }
-      const [row] = await tx<{ path: string; since: string }[]>`select workspace_root as path, updated_ms as since from project_checkouts
-        where run_machine_id = ${on} and node_project_id = ${projectId} and updated_ms > 0 order by updated_ms desc limit 1`;
+      const [row] = await forEveryBot(tx, "the node knows one folder of a repo, whosever bot has it", () => tx<{ path: string; since: string }[]>`select workspace_root as path, updated_ms as since from project_checkouts
+        where run_machine_id = ${on} and node_project_id = ${projectId} and updated_ms > 0 order by updated_ms desc limit 1`.execute());
       return row && { path: row.path, title: name, since: Number(row.since) };
     };
     const behind = async (at: { path: string; since?: number }) =>
@@ -562,7 +564,8 @@ export async function ensureOnOwnMachine(
       if (theirs) return to;
       if (before) await tx`insert into hosted_copies (at, copies) values (${besideAt(projectId, "old", on, before.path)}, ${[{ path: before.path }]}) on conflict do nothing`;
       // Of every bot that has the repo: the node knows one folder of it.
-      await tx`update project_checkouts set workspace_root = ${path}, updated_ms = ${since ?? 0} where run_machine_id = ${on} and node_project_id = ${projectId}`;
+      await forEveryBot(tx, "the node knows one folder of a repo, whosever bot has it", () =>
+        tx`update project_checkouts set workspace_root = ${path}, updated_ms = ${since ?? 0} where run_machine_id = ${on} and node_project_id = ${projectId}`.execute());
       if (original) await tx`update projects set data = jsonb_set(data, '{workspaceRoot}', to_jsonb(${path}::text)) where machine_id = ${on} and project_id = ${projectId}`;
       return to;
     });

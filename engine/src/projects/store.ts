@@ -102,7 +102,14 @@ export const repos = {
     return row ? repoOf(row) : undefined;
   },
 
-  /** The other projects holding the checkout as one of their repos, each with that repo. */
+  /** Whether any other bot holds the checkout as one of its repos, whoever asks: for what would take or forget it. */
+  held: (tx: Tx, checkout: ProjectRef): Promise<boolean> =>
+    forEveryBot(tx, "a folder is taken whosever bot has it", async () => (await repos.holders(tx, checkout)).length > 0),
+
+  /**
+   * The other projects holding the checkout as one of their repos, each with that repo.
+   * Only what the asker sees: it names the bots; `held` tells whether any bot has it.
+   */
   async holders(tx: Tx, checkout: ProjectRef): Promise<{ project: ProjectRef; repo: ProjectRepo }[]> {
     const rows = await repoRows(
       tx,
@@ -153,9 +160,9 @@ export const repos = {
     const repoKey = scope?.repoKey ?? null;
     const base = scope?.base ?? null;
     if (await repos.own(tx, r)) {
-      await tx`update repos set repo_key = ${repoKey}, base = ${base}
+      await forEveryBot(tx, "a folder's repo and base are those of every bot that has it", () => tx`update repos set repo_key = ${repoKey}, base = ${base}
         where checkout_machine_id = ${r.machineId} and checkout_project_id = ${r.projectId}
-          and (repo_key is distinct from ${repoKey} or base is distinct from ${base})`;
+          and (repo_key is distinct from ${repoKey} or base is distinct from ${base})`.execute());
       return await repos.own(tx, r);
     }
     let root: string;

@@ -64,7 +64,10 @@ type MentionableBotRow = {
   avatar_shape: string | null;
 };
 
-/** Other non-archived bots on this team that whoever is looking sees and `caller` may write to, sorted by title. */
+/**
+ * Other non-archived bots on this team that whoever is looking sees and `caller` may write to, sorted by title.
+ * Only what the asker sees: whoever writes can mention the bots they see.
+ */
 export async function mentionableBots(tx: Tx, caller: Caller, r: ProjectRef): Promise<ChatMentionableBot[]> {
   const rows = await tx<MentionableBotRow[]>`
     select p.machine_id, p.project_id, p.data ->> 'title' as title,

@@ -5,114 +5,25 @@
 // leaves them out for some askers. That is right for what the asker is shown, and wrong for everything else: a limit
 // counted without them, a clean-up that passes them by. So a statement does one of three things:
 //
-// - It names its bot: a value for a column its table's row rule reads, or the id of one row.
+// - It names its bot: a value for a column its table's row rule reads, or the id of one row (./bot_statement.ts).
 // - It runs for every bot, in `forEveryBot` (src/hidden.ts) or under a viewer that is the system.
-// - It reads for its asker, who is shown their own part: `only what the asker sees: <why>` in a comment of its function,
-//   or at the top of a file that only reads. That never covers a write.
+// - It reads for its asker, who is shown their own part: `only what the asker sees: <why>` in a comment of its function.
+//   That never covers a write.
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { watched } from "../src/db.ts";
-import { RULES } from "../src/row_rules.ts";
 import { viewer } from "../src/viewer.ts";
+import { ofBots, plain, unnamed } from "./bot_statement.ts";
 
 export const ENGINE = join(import.meta.dir, "..");
 
-/** Ids that are of the workspace's own things, not of one bot's. */
-const WORKSPACE_IDS = new Set(["team_id", "person_id", "account_id", "connection_id", "profile_id", "installation_id", "device_id", "proposal_id", "update_id", "repo_id"]);
-/** What a row is one of besides its ids: the table's whole key next to the workspace. */
-const KEYS: Record<string, string[]> = {
-  browser_relays: ["token_hash"],
-  events: ["seq"],
-  lead_follow_up: ["request"],
-  lead_unsent_messages: ["unconfirmed_run"],
-  machine_runs: ["handle"],
-  mcp_oauth: ["state"],
-  personal_computer_runs: ["handle"],
-  share_link_codes: ["name", "code_hash"],
-  share_link_keeps: ["name"],
-  share_links: ["name"],
-  slot_claims: ["holder"],
-  steers: ["request"],
-  time_spans: ["id"],
-  metric_touches: ["id"],
-  train_main_red: ["notice", "notified_request"],
-  vault_imports: ["proposal_id"],
-};
-const isId = (column: string) => /(^|_)n$/.test(column) || (column.endsWith("_id") && !column.endsWith("machine_id") && !WORKSPACE_IDS.has(column)) || /^(\w+_)?(thread|task|order)$/.test(column);
-/** The columns its row rule goes by. */
-const ofRule = (sql: string) => new Set([...sql.matchAll(/\b(\w*project_id|project_key|project_ref|project|at|scope_id|target|repo|repo_key|pr_key)\b/g)].map((m) => m[1]!));
-
-/** For each table whose rows are each a bot's: whether a value for `column` names one. */
-const NAMES = new Map(
-  Object.entries(RULES).flatMap(([table, rule]) => {
-    if (rule.class === "team") return [];
-    const own = ofRule(rule.sql(table));
-    return [[table, (column: string) => own.has(column) || isId(column) || (KEYS[table]?.includes(column) ?? false)] as const];
-  }),
-);
-export const ofBots = (table: string): boolean => NAMES.has(table);
-
-const AFTER_TABLE = "where|set|on|join|left|inner|cross|right|full|order|group|limit|for|union|using|returning|and|or|having|window|offset|except|natural|tablesample|values|select|default";
-const USES = new RegExp(`\\b(?:from|join|update|using|into)\\s+(?:only\\s+)?(?:lateral\\s+)?([a-z_]\\w*)(?:\\s+(?:as\\s+)?(?!(?:${AFTER_TABLE})\\b)([a-z_]\\w*))?`, "g");
-
-/** An id a row keeps in its data (`data ->> 'taskId'`, `data #>> '{data,changeId}'`), by its name there. */
-const KEPT_ID = /(?:\b\w+\.)?\b\w+(?:::jsonb)?(?: ?-> ?'\w+')* ?(?:->> ?'(\w+)'|#>> ?'\{[\w,]*?(\w+)\}')/g;
-const SHARED_IDS = new Set(["machineId", "personId", "profileId", "connectionId", "accountId", "deviceId", "repoId"]);
-const isKeptId = (name: string) => (name.endsWith("Id") && !SHARED_IDS.has(name)) || name === "helperOf" || ["payerRequest", "fold", "receipt"].includes(name);
-
-/** The rows that are the workspace's own, no bot's: told by a word, as its key has them by an empty bot. */
-const WORKSPACES = /\b(\w+\.)?(?:scope|scope_kind) = '(?:hub|global)'/g;
-
-/** A statement's words alone: no comments and quotes, an id kept in the data as a column (`x.kept_id`), and each text in it as `'~'`, or `''` for the empty one. */
-const plain = (text: string) =>
-  text.replace(/--.*$/gm, "").replace(WORKSPACES, "$1project_id = ''").replace(KEPT_ID, (all, one?: string, path?: string) => (isKeptId((one ?? path)!) ? `${all.match(/^\w+(?=\.)/)?.[0] ?? ""}${/^\w+\./.test(all) ? "." : ""}kept_id` : all)).replace(/"/g, "").replace(/'(?:[^']|'')*'/g, (quoted) => (quoted === "''" ? "''" : "'~'")).replace(/\s+/g, " ").trim().toLowerCase().replace(/\bcase when [^()]+ then (\S+) end\b/g, "$1");
-
-/**
- * The tables of `text` whose rows are each a bot's and of which it names none; empty when it names them all, by a value or
- * through one another. `${}` and `$1` stand for a value. What an `insert` writes names its bot by being written.
- */
-export function unnamed(text: string): string[] {
-  const sql = plain(text).replace(/\binsert into \w+/g, "insert");
-  const temporary = new Set([...sql.matchAll(/(?:\bwith|,) ?(?:recursive )?(\w+) ?(?:\([^()]*\) ?)?as (?:not )?(?:materialized )?\(/g)].map((m) => m[1]!));
-  const uses = [...sql.matchAll(USES)].map((m) => ({ table: m[1]!, alias: m[2] ?? m[1]! }));
-  for (const m of sql.matchAll(/, ?([a-z_]\w*) ([a-z]\w?)\b(?= ?(?:where|,|on|left|join))/g)) uses.push({ table: m[1]!, alias: m[2]! });
-  const rows = uses.filter((use) => NAMES.has(use.table) && !temporary.has(use.table));
-  if (rows.length === 0) return [];
-  /** The rows column `alias.column` names a bot of. */
-  const named = (alias: string | undefined, column: string) => rows.filter((row) => (alias === undefined || row.alias === alias) && NAMES.get(row.table)!(column));
-
-  let byValue = false;
-  const tied = new Set<string>();
-  const compare = (alias: string | undefined, column: string, to: string) => {
-    const found = named(alias, column);
-    if (found.length === 0) return;
-    for (const row of found) tied.add(row.alias);
-    const other = to.match(/^\(? ?(\w+)\.\w+/)?.[1];
-    if (other !== undefined && rows.some((row) => row.alias === other)) tied.add(other);
-    // A list handed in names each of its own. Any other select in `in (select …)` is looked at itself; a word, a number or null names nobody.
-    else if (/^\( ?select (?:jsonb_array_elements_text|unnest)\( ?\$/.test(to) || !/^\(? ?(select\b|null|'~'|true|\d)/.test(to)) byValue = true;
-  };
-  for (const m of sql.matchAll(/(?:\b(\w+)\.)?\b(\w+)\b(?:::\w+)?\)? ?(?:=|\bin\b) ?(?:any ?)?(?=(\S.{0,40}))/g)) compare(m[1], m[2]!, m[3]!);
-  for (const m of sql.matchAll(/(\$\{\}|\$\d+|\b\w+\.\w+)(?:::\w+)? ?= ?(?:any ?\( ?)?(\w+)\.(\w+)/g)) compare(m[2], m[3]!, m[1]!);
-  for (const m of sql.matchAll(/\(([^()]*)\) ?(?:=|\bin\b|>|<>) ?(?:any ?)?\( ?(?=(.{0,40}))/g)) {
-    for (const one of m[1]!.split(",")) {
-      const column = one.trim().match(/^(?:(\w+)\.)?(\w+)$/);
-      if (column) compare(column[1], column[2]!, m[2]!);
-    }
-  }
-  for (const m of sql.matchAll(/\busing ?\(([^)]*)\)/g)) for (const column of m[1]!.split(",")) for (const row of named(undefined, column.trim())) tied.add(row.alias);
-  for (const m of sql.matchAll(/\bstarts_with\((?:(\w+)\.)?(\w+), ?(?=(.{0,40}))/g)) compare(m[1], m[2]!, m[3]!);
-  const loose = rows.filter((row) => !tied.has(row.alias));
-  return [...new Set((loose.length > 0 ? loose : byValue ? [] : rows).map((row) => row.table))];
-}
-
 /** Whether `text` changes rows that are each a bot's. */
-export const writes = (text: string): boolean => [...plain(text).matchAll(/\b(?:insert into|delete from|update)(?: only)? ([a-z_]\w*)/g)].some((m) => NAMES.has(m[1]!));
+export const writes = (text: string): boolean => [...plain(text).matchAll(/\b(?:insert into|delete from|update)(?: only)? ([a-z_]\w*)/g)].some((m) => ofBots(m[1]!));
 
 /** Whether `text` counts rows: `count(…)`, or whether there are more than so many. */
 export const counts = (text: string): boolean => /\bcount\(|\boffset (?:\d+|\$\{\}|\$\d+) limit 1\b/.test(plain(text));
 
-/** A function of a file, by its name there (`load`, or `boardTools.cap_set` in an object or a class), and the comments that are its own or the file's. */
+/** A function of a file, by its name there (`load`, or `boardTools.cap_set` in an object or a class), and the comments that are its own. */
 export type Place = { file: string; name: string; comments: string };
 
 const files = new Map<string, readonly string[]>();
@@ -141,12 +52,12 @@ export function placeAt(file: string, line: number): Place {
     while (isComment(lines[from - 1])) from--;
     return lines.slice(from, at);
   };
-  const inside = (from: number, to: number) => lines.slice(from, to).flatMap((l) => l.match(/(?:^|\s)(\/\/.*|\/?\*.*)$/)?.[1] ?? []);
-  const comments: string[] = lines.slice(0, lines.findIndex((l) => !isComment(l)));
+  // What stands right above the next one is the next one's.
+  const inside = (from: number, next: number) => lines.slice(from, next - commentsAbove(next).length).flatMap((l) => l.match(/(?:^|\s)(\/\/.*|\/?\*.*)$/)?.[1] ?? []);
   const outer = startsAt(line - 1, OUTER);
-  if (outer < 0) return { file, name: "", comments: comments.join("\n") };
+  if (outer < 0) return { file, name: "", comments: "" };
   let name = lines[outer]!.match(OUTER)![1]!;
-  comments.push(...commentsAbove(outer));
+  const comments = commentsAbove(outer);
   const end = endsBefore(outer + 1, OUTER);
   const holder = /^(?:export )?class /.test(lines[outer]!) || (/[{(]$/.test(lines[outer]!) && !/=> ?[{(]$|function/.test(lines[outer]!) && / = /.test(lines[outer]!));
   const member = holder ? startsAt(line - 1, MEMBER, outer + 1) : -1;
@@ -171,7 +82,8 @@ const made = new WeakMap<object, readonly unknown[]>();
 function textOf(args: readonly unknown[]): string {
   const [words, ...values] = args;
   if (typeof words === "string") return words;
-  if (!Array.isArray(words) || !("raw" in words)) return "";
+  // A list of values, or the columns of a row.
+  if (!Array.isArray(words) || !("raw" in words)) return "(${})";
   return words.reduce<string>((text, word, i) => {
     const value = values[i - 1];
     const query = typeof value === "object" && value !== null ? made.get(value) : undefined;

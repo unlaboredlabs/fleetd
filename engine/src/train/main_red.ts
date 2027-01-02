@@ -7,6 +7,7 @@ import { TRAIN_CONTEXT } from "fleetd/hub/train/text";
 import { ciState } from "fleetd/hub/train/main_ci";
 import type { Tx } from "../area.ts";
 import { supported } from "../github/unsupported.ts";
+import { forEveryBot } from "../hidden.ts";
 import { type Trigger, wakeLead } from "../leads/lead_wakes.ts";
 import type { Pass } from "./fix_orders.ts";
 import { mainCi } from "./main_ci.ts";
@@ -115,7 +116,7 @@ export async function confirmRed(pass: Pass, base: string, due: Due[], runs: Che
 type Alert = { repo: string; base: string; sha: string; check_name: string; run_id: string; names: Names; notice: string | null; notified_request: string | null };
 
 async function current(tx: Tx, owner: ProjectRef, repo?: string, request?: string): Promise<Alert[]> {
-  const rows = await tx<Alert[]>`select r.repo, c.base, r.sha, r.check_name, r.run_id, r.names, r.notice, r.notified_request from train_main_red r
+  const rows = await forEveryBot(tx, "a red main has its fix whosever bot works on it", () => tx<Alert[]>`select r.repo, c.base, r.sha, r.check_name, r.run_id, r.names, r.notice, r.notified_request from train_main_red r
     join train_main_ci c on c.repo = r.repo and c.sha = r.sha join trains t on t.repo = r.repo
     where t.machine_id = ${owner.machineId} and t.project_id = ${owner.projectId} and (${repo ?? null}::text is null or r.repo = ${repo ?? null})
       and c.state = 'red' and c.failing ? r.check_name and r.confirmed_ms >= c.read_ms and r.flaky_job is distinct from r.job_id
@@ -123,7 +124,7 @@ async function current(tx: Tx, owner: ProjectRef, repo?: string, request?: strin
       and not exists (select 1 from train_watches w where w.repo = r.repo and w.sha = r.sha)
       and not exists (select 1 from train_fix_orders f join workstreams w on 'W' || w.n = f.workstream_id
         where f.repo = r.repo and f.check_name = r.check_name and (w.state = 'open' or (f.sha = r.sha and w.state = 'stopped')))
-    order by r.since_ms, r.repo, r.check_name`;
+    order by r.since_ms, r.repo, r.check_name`.execute());
   if (!rows.length) return [];
   const writers = await tx<{ words: string }[]>`select concat_ws(chr(10), a.data ->> 'title', a.data ->> 'prompt') as words
     from tasks a where a.machine_id = ${owner.machineId} and a.project_id = ${owner.projectId}

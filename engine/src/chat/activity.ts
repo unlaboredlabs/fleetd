@@ -314,7 +314,10 @@ export async function updateActivity(tx: Tx, id: string, f: (m: ChatMessage) => 
   return next;
 }
 
-/** Newest activity rows carrying `remembered` or `memoryRefreshed` (merging `chat_activity` + hub-imported `memory_changes`). */
+/**
+ * Newest activity rows carrying `remembered` or `memoryRefreshed` (merging `chat_activity` + hub-imported `memory_changes`).
+ * Only what the asker sees: without a bot, those of the bots of whoever looks.
+ */
 export async function rememberedActivities(tx: Tx, r: ProjectRef | undefined, limit: number): Promise<ChatMessage[]> {
   const [actRows, importedRows] = await Promise.all([
     tx<Row[]>`select data from chat_activity where (data ? 'remembered' or data ? 'memoryRefreshed')

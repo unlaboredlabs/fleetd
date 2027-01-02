@@ -19,7 +19,6 @@
 // when its task is running, a merge when its Change is rebasing or merging, an approval when it is approved and
 // gated, a clone when its add has a `project.clone_progress` event and no end. Its rules and words
 // (`hubStep`, the item text, BUSY_MAX) are the hub's own, from fleetd/hub/info/state.
-// Only what the asker sees, counts too: the status answer names the bots of whoever asks.
 import type { Change, HubBusyItem, HubInfoInput, HubInfoOutput, ProjectRef, ThreadSummary } from "fleetd/contracts";
 import { PROTOCOL_VERSION } from "fleetd/contracts";
 import { shownArgv } from "fleetd/hub/approvals/text";
@@ -34,14 +33,17 @@ import { boxPublicKey } from "../vault/team_keys.ts";
 /** What the service says of its own computer; nothing where it runs for many teams. */
 export const itself = perInstance((): Pick<HubInfoOutput, "channel" | "machineFingerprint"> => ({}));
 
-/** Every project's title, by `machine/project`: what a busy item names. */
+/** Every project's title, by `machine/project`: what a busy item names. Only what the asker sees: the status answer names the bots of whoever asks. */
 async function titles(tx: Tx): Promise<(r: ProjectRef) => string> {
   const rows = await tx<{ machine_id: string; project_id: string; title: string | null }[]>`select machine_id, project_id, data ->> 'title' as title from projects`;
   const by = new Map(rows.map((r) => [`${r.machine_id}/${r.project_id}`, r.title]));
   return (r) => by.get(`${r.machineId}/${r.projectId}`) || r.projectId;
 }
 
-/** Clones a project add started and no `project.added` or `project.add_failed` ended yet. */
+/**
+ * Clones a project add started and no `project.added` or `project.add_failed` ended yet.
+ * Only what the asker sees: the status answer names the bots of whoever asks.
+ */
 async function openClones(tx: Tx): Promise<[string | undefined, { repo?: string; path: string }][]> {
   const rows = await tx<{ type: string; machine_id: string | null; data: { data?: { addId?: unknown; repo?: unknown; path?: unknown } } }[]>`
     select type, machine_id, data from events where type in ('project.clone_progress', 'project.added', 'project.add_failed') order by seq`;
@@ -56,7 +58,10 @@ async function openClones(tx: Tx): Promise<[string | undefined, { repo?: string;
   return [...open.entries()].sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([, v]) => v);
 }
 
-/** Everything in flight, every machine. A read that fails fails the call, so a team that can't tell never reads as idle. */
+/**
+ * Everything in flight, every machine. A read that fails fails the call, so a team that can't tell never reads as idle.
+ * Only what the asker sees: the status answer names the bots of whoever asks.
+ */
 export async function busy(tx: Tx): Promise<HubBusyItem[]> {
   const [title, leads, tasks, activeChanges, approved, clones] = await together(
     titles(tx),

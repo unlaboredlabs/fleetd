@@ -1,12 +1,16 @@
 // A statement on rows that each belong to a bot says which bot it is about, runs for every bot, or is marked as what its
 // asker sees (./bot_queries.ts says why). The harness's watch fails a test that runs one which does none of it; this test
 // reads src/ for those no test runs, and keeps the list of them.
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, relative } from "node:path";
 import { expect, test } from "bun:test";
 import { connect } from "../src/db.ts";
 import { forEveryBot } from "../src/hidden.ts";
 import { projectsOf } from "../src/tasks/executor/store.ts";
 import { byPerson, bySystem, viewing } from "../src/viewer.ts";
-import { marked, type Place, placeAt, unnamed, unnamedAsked, writes } from "./bot_queries.ts";
+import { ENGINE, marked, type Place, placeAt, unnamedAsked } from "./bot_queries.ts";
+import { unnamed } from "./bot_statement.ts";
 import { queries } from "./bot_queries_scan.ts";
 import { database, team } from "./harness.ts";
 
@@ -28,11 +32,12 @@ const LISTED: Record<string, Record<string, string>> = {
     "audit/prune.ts": "prune runPrune",
     "audit/record.ts": "forgetName",
     "automations/mail.ts": "match wakeMail",
-    "automations/push.ts": "batchAfterCursor forgetPerson",
+    "automations/push.ts": "batchAfterCursor forgetPerson takePage",
+    "browser/app.ts": "rtcReport",
     "browser/hosting.ts": "activeBrowserPolicies",
     "browser/jobs.ts": "JOBS",
-    "browser/live.ts": "Live.stepsReported",
-    "browser/places.ts": "placeByRelay",
+    "browser/live.ts": "Live.beat Live.stepsReported",
+    "browser/places.ts": "heldOn placeByRelay",
     "browser/screens.ts": "endIdle handBackIdle screensBusy serveWaits",
     "browser/signins.ts": "keepWithVault sealedRows",
     "browser/store.ts": "endOutlived prune tellNodes",
@@ -51,36 +56,37 @@ const LISTED: Record<string, Record<string, string>> = {
     "hosts/webhook.ts": "act",
     "leads/back.ts": "onBack",
     "leads/calls.ts": "attribute",
-    "leads/chat.ts": "chatSeam",
     "leads/failover.ts": "leadsOn moveStranded",
     "leads/follow.ts": "follow look waiting",
     "leads/fresh.ts": "retrySwitches switchThem",
     "leads/lead_wakes.ts": "resumePayerWakes",
     "leads/ports.ts": "PROJECT_ROWS.on",
     "leads/prompts.ts": "Prompts.stale tellChanged",
-    "leads/recovery.ts": "waitingForReply",
-    "leads/steer.ts": "sweep",
+    "leads/runs_on.ts": "botOfThread",
+    "leads/steer.ts": "checkPendingAcks sweep",
     "machines/bring.ts": "onIt",
     "machines/forget.ts": "forget",
     "machines/guests.ts": "guests guestsOn",
-    "machines/mac_ended.ts": "drainMacEnds",
+    "machines/mac_ended.ts": "drainMacEnds eligible",
     "machines/move.ts": "moveBots",
     "machines/places.ts": "prune prunePlaces",
     "machines/remove.ts": "machineRemove",
-    "machines/roles.ts": "allRunners machineRoles projectsShown",
+    "machines/roles.ts": "allRunners liveCounts liveOn machineRoles projectsShown",
     "mcp_servers/jobs.ts": "startJobs",
-    "mcp_servers/store.ts": "bots every forgets",
+    "mcp_servers/store.ts": "bots every forgets perBot",
+    "orders/follow_up.ts": "followUpPage",
     "people/store.ts": "anonymise",
     "personal/store.ts": "forgetPerson prune",
-    "projects/erase.ts": "erase finishPending",
+    "projects/capacity.ts": "replacement",
+    "projects/erase.ts": "addedErased erase finishPending spansGone tellErased",
     "projects/erased.ts": "eraseObjects",
     "projects/intro.ts": "introsWaiting",
     "projects/loops.ts": "dropClosed pass",
     "projects/picks.ts": "losePicks",
     "projects/profiles.ts": "following",
-    "projects/remove.ts": "leaveJob lockDeletes",
+    "projects/remove.ts": "leaveJob lockDeletes resumeDeletes",
     "projects/settings.ts": "settle",
-    "projects/store.ts": "followRename repos.withKey",
+    "projects/store.ts": "followRename projectForget repos.withKey",
     "share_links/serve.ts": "endEnded",
     "status/metrics/git_read.ts": "mergedBySha readRepo",
     "status/metrics/github_read.ts": "changeOf owner",
@@ -90,15 +96,17 @@ const LISTED: Record<string, Record<string, string>> = {
     "status/metrics/store.ts": "forgetProject prune",
     "status/metrics/sweep.ts": "nextOrigin ownerOf sweepable",
     "status/time/hours.ts": "botHours maybeFoldDay",
+    "status/time/ingest.ts": "workerHomes",
     "status/time/others.ts": "verdictsOf",
-    "status/time/project.ts": "apply close projectPage",
-    "status/time/store.ts": "eventPage prune recount resetHours writeClosed",
+    "status/time/project.ts": "apply close closeLeftParks movedOn projectPage",
+    "status/time/store.ts": "eventPage linkParents prune recount resetHours sweepLabels writeClosed",
     "status/time/upkeep.ts": "pruneOld",
     "status/usage/fold.ts": "dropMissingRuns keep pruneTokens",
     "status/usage/runs.ts": "markMissingCounters",
-    "tasks/breaker.ts": "closeOn countDeath opened restore",
+    "tasks/breaker.ts": "closeOn countDeath hold opened restore",
     "tasks/ci_wait.ts": "ciWaitsJob.async monitorDue",
-    "tasks/executor/store.ts": "projectsOf resumeFrom threadsMarkStale",
+    "tasks/executor/index.ts": "Executors.apply",
+    "tasks/executor/store.ts": "caughtUp projectsOf resumeFrom threadsMarkStale",
     "tasks/follow.ts": "followJob providerAnswered turn",
     "tasks/github_reach.ts": "runningOn runsOn",
     "tasks/kept.ts": "prune",
@@ -110,21 +118,26 @@ const LISTED: Record<string, Record<string, string>> = {
     "tasks/review_places.ts": "reviewPlaces",
     "tasks/signed_out.ts": "startWaiting",
     "tasks/slots.ts": "load observeMachine",
-    "tasks/sweep/sweep.ts": "clear sessions tasksPage",
-    "tasks/tasks.ts": "startUnread",
+    "tasks/storage.ts": "releasable",
+    "tasks/sweep/sweep.ts": "clear sessions sessionsPage tasksPage",
+    "tasks/tasks.ts": "startUnread tasks",
     "tasks/usage/usage.ts": "emit pump replay",
-    "tasks/watchdog/watchdog.ts": "watchdogJob.async",
+    "tasks/watchdog/watchdog.ts": "runningPage watchdogJob.async",
     "tasks/work/follow.ts": "look",
     "tasks/work/landings.ts": "passJob startPass",
     "tasks/work/loop.ts": "workLoop",
     "tasks/work/store.ts": "boundOn due lockActive rootsIn rootsOn scopes scopesOn watchFailing",
     "tasks/worktrees.ts": "closedPage endedPage",
+    "train/checkout.ts": "checkoutAt",
     "train/fix_orders.ts": "healFixOrders",
     "train/held.ts": "unlandedChanges",
     "train/main_ci.ts": "fixOrder fixOrderAt openFixOrders orderedAt record rerunning",
+    "train/main_red.ts": "observeRed",
     "train/merge.ts": "finishMerged",
     "train/outside.ts": "outsidePass readBases",
-    "train/records.ts": "revertsWaiting",
+    "train/pushes.ts": "pushed",
+    "train/ready.ts": "writersOf",
+    "train/records.ts": "rebindTrain revertsWaiting toFront",
     "train/red_fix.ts": "redFixes",
     "train/regen.ts": "away back",
     "train/review_read.ts": "latest",
@@ -134,10 +147,10 @@ const LISTED: Record<string, Record<string, string>> = {
     "train/watch.ts": "baseOfWatch basePrTarget endWatch watches",
     "train/watched.ts": "endWatching",
     "transfer/export.ts": "pageQuery recordingsOf smallRows writeExport",
-    "transfer/import.ts": "HOLDS_SQL followFromHead importTeam loadHistory numberedPast placePassed",
+    "transfer/import.ts": "HOLDS_SQL followFromHead importTeam loadHistory numberedPast placePassed relabel",
     "transfer/private.ts": "leftOutLines",
     "transfer/recordings.ts": "wanted",
-    "vault/carried.ts": "plan",
+    "vault/carried.ts": "forgetCarried plan",
     "vault/deliver.ts": "machineGone reconcileAll rows takenBack tellMachines world",
     "vault/loops.ts": "dropClosed follow look sweepOnce",
     "vault/ports.ts": "projectIds",
@@ -145,15 +158,15 @@ const LISTED: Record<string, Record<string, string>> = {
   },
   "it names its bot, by a piece handed in or a key read from the bot's own row just before": {
     "browser/store.ts": "endLeadBrowsers",
-    "leads/requester.ts": "fromMail",
-    "orders/checklist_status.ts": "changes waitingPrs",
-    "orders/draft_delivery.ts": "finishDraft",
+    "chat/task_target.ts": "location",
     "projects/calls.ts": "answer",
     "projects/store.ts": "repoRows",
     "status/time/store.ts": "readQuery write",
     "tasks/calls/list.ts": "taskList",
+    "tasks/calls/question.ts": "answered",
+    "tasks/queue/queue.ts": "removeWrites",
     "train/council.ts": "verdictRows",
-    "train/stranded.ts": "shipping",
+    "train/records.ts": "currentWriter",
     "vault/store.ts": "select",
   },
   "a repo it doesn't find only gets a token of its own, as any repo no bot has": {
@@ -180,13 +193,6 @@ test("every statement in src/ on rows that each belong to a bot names it, runs f
   expect([...listed.keys()].filter((key) => !open.has(key))).toEqual([]);
 }, 60_000);
 
-test("a file marked as a whole only reads", async () => {
-  const all = await queries();
-  const ofFile = [...new Set(all.map((q) => q.file))].filter((file) => marked(placeAt(file, 1), ""));
-  expect(ofFile.length).toBeGreaterThan(0);
-  expect(all.filter((q) => ofFile.includes(q.file) && q.texts.some(writes)).map((q) => `${q.file}:${q.line}`)).toEqual([]);
-}, 60_000);
-
 test("a statement names its bot by a value for it, or by the id of one row; through another table only when that one is named", () => {
   for (const names of [
     "select 1 from tasks where machine_id = ${} and project_id = ${}",
@@ -195,6 +201,12 @@ test("a statement names its bot by a value for it, or by the id of one row; thro
     "select t.data from workstreams w join tasks t on t.workstream_id = w.workstream_id where w.workstream_id = ${}",
     "insert into tasks (machine_id, project_id) values (${}, ${})",
     "select 1 from people where name = ${}",
+    "with x as (select task_id from changes where change_id = ${}) select 1 from tasks t join x on x.task_id = t.task_id",
+    "with x as materialized (select * from tasks) select 1 from x where x.project_id = ${}",
+    "select 1 from tasks t where (t.machine_id, t.project_id) in (select machine_id, project_id from leads where thread_id = ${})",
+    "select 1 from tasks t left join changes c on c.task_id = t.task_id where t.task_id = any(${})",
+    "select case when a then b end, (select max(seq) from events where thread_id = t.thread_id) from threads t where thread_id = $1",
+    "with recursive c as (select task_id, data from tasks where task_id = ${} union all select t.task_id, t.data from tasks t join c on t.data ->> 'helperOf' = c.task_id) select * from c",
   ]) expect([names, unnamed(names)]).toEqual([names, []]);
   for (const [says, table] of [
     ["select count(*) from tasks where state = 'running'", "tasks"],
@@ -203,6 +215,17 @@ test("a statement names its bot by a value for it, or by the id of one row; thro
     ["update leads set switch_to = ${} where profile_launched = ${}", "leads"],
     ["select t.data from workstreams w join tasks t on t.workstream_id = w.workstream_id where w.state = ${}", "workstreams"],
     ["select t.data from workstreams w, tasks t where w.workstream_id = ${}", "tasks"],
+    // An id that several bots' rows share, a value that is set, and one that is only shown.
+    ["update personal_computer_runs set stopped = true where computer_id = ${}", "personal_computer_runs"],
+    ["select count(*) as n from screen_waits where runner_id = ${}", "screen_waits"],
+    ["update projects set project_id = ${}", "projects"],
+    ["select project_id = ${} as mine from tasks", "tasks"],
+    // One that holds for another part of the statement, or only for some rows.
+    ["select data from tasks where task_id = ${} union all select data from tasks", "tasks"],
+    ["update machine_links set events_seq = (select coalesce(max(seq), 0) from events) where link_id = ${}", "events"],
+    ["select 1 from tasks where task_id = ${} or state = 'x'", "tasks"],
+    ["select 1 from tasks t left join changes c on c.task_id = t.task_id and c.change_id = ${}", "tasks"],
+    ["select 1 from tasks t where not exists (select 1 from changes c where c.task_id = t.task_id and c.change_id = ${})", "tasks"],
   ] as const) expect([says, unnamed(says)]).toEqual([says, expect.arrayContaining([table])]);
 });
 
@@ -215,12 +238,29 @@ test("a mark needs its reason, covers a count only where it says so, and never a
   expect(all("// Their own board.")).toEqual([false, false, false]);
 });
 
+test("a mark covers its own function or member alone: not the one before it, nor a whole file", async () => {
+  const MARK = "only what the asker sees: their own board.";
+  const dir = mkdtempSync(join(tmpdir(), "marks-"));
+  try {
+    const lines = [
+      `// This file reads ${MARK}`, "", "const first = () => {", "  ask();", "};", "",
+      `/** Reads ${MARK} */`, "const second = () => {", "  ask();", "};", "",
+      "export const tools = {", "  one() {", "    ask();", "  },", `  // Reads ${MARK}`, "  two() {", "    ask();", "  },", "  three() {", `    // Reads ${MARK}`, "    ask();", "  },", "};",
+    ];
+    writeFileSync(join(dir, "a.ts"), lines.join("\n"));
+    const asks = lines.flatMap((line, i) => line.trim() === "ask();" ? [placeAt(relative(ENGINE, join(dir, "a.ts")), i + 1)] : []);
+    expect(asks.map((place) => [place.name, marked(place, "select data from tasks")])).toEqual([["first", false], ["second", true], ["tools.one", false], ["tools.two", true], ["tools.three", true]]);
+  } finally {
+    rmSync(dir, { recursive: true });
+  }
+});
+
 test("a test that asks about no bot for a person fails with the statement and its place; for the workspace it may", async () => {
   const db = await database();
   const service = connect(db.pooledUrl, { max: 2, prepare: true });
   try {
     const t = await team(db, "watched");
-        await viewing(byPerson("p_adaadaada"), () => service.transaction(t, (tx) => projectsOf(tx, "m1")));
+    await viewing(byPerson("p_adaadaada"), () => service.transaction(t, (tx) => projectsOf(tx, "m1")));
     const said = unnamedAsked();
     expect(said).toContain("src/tasks/executor/store.ts");
     expect(said).toContain("forEveryBot");

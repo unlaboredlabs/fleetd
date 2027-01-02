@@ -180,8 +180,9 @@ export async function setDeleted(tx: Tx, row: ItemRow, deletedMs: number | null,
  * (./deliver.ts `stillThere`), and goes last: a delivery is found by whose item it is.
  */
 export async function purge(tx: Tx, itemId: string): Promise<void> {
-  await tx`select 1 from vault_items where item_id = ${itemId} for update`;
-  await tx`delete from vault_deliveries where item_id = ${itemId}`;
+  const [item] = await tx`select 1 from vault_items where item_id = ${itemId} for update`;
+  if (!item) return;
+  await forEveryBot(tx, "an item goes with its deliveries to every bot", () => tx`delete from vault_deliveries where item_id = ${itemId}`.execute());
   await tx`delete from vault_items where item_id = ${itemId}`;
 }
 

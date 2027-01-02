@@ -9,7 +9,6 @@
 // Fold a small tail before reading the totals. A larger run backlog stays entirely on
 // the paced worker. Span ids can arrive out of calendar order, so until it catches
 // up even an older day may be incomplete. Omit the token section in that case.
-// Only what the asker sees, counts too: the Usage page adds up the bots of whoever looks.
 import type {
   Person,
   WorkspaceUsageBot,
@@ -150,7 +149,10 @@ function splitUtcDays(from: number, to: number): { fullStart: number; fullEnd: n
   return { fullStart, fullEnd, edges };
 }
 
-/** Everything the page reads that a fold doesn't write, sent together. */
+/**
+ * Everything the page reads that a fold doesn't write, sent together.
+ * Only what the asker sees, counts too: the Usage page adds up the bots of whoever looks.
+ */
 async function earlyReads(tx: Tx, frame: Frame) {
   const { until } = frame;
   const [allMin, allMax] = dayRange(frame.allDays);
@@ -183,6 +185,7 @@ async function earlyReads(tx: Tx, frame: Frame) {
 /**
  * Read activity by UTC day with exact boundary slices and tokens from quarter-hour sums.
  * Reviews need their numeric receipts for per-run prices. No raw Time history is read.
+ * Only what the asker sees, counts too: the Usage page adds up the bots of whoever looks.
  */
 async function countReads(tx: Tx, frame: Frame, pending: boolean) {
   const { since, prevSince, until } = frame;
@@ -384,7 +387,7 @@ function usageFrom(at: { now: number; tz: string; days: WorkspaceUsageInput["day
     : withSpend(withMerges, early.spend.spent, people, bots, early.spend.currency, early.spend.unitsPerCent);
 }
 
-/** Each bot's name by "<machine>/<project>", as the projects list reads it. */
+/** Each bot's name by "<machine>/<project>", as the projects list reads it. Only what the asker sees: the Usage page adds up the bots of whoever looks. */
 async function botNames(tx: Tx): Promise<Map<string, string>> {
   const rows = await tx<{ m: string; p: string; title: string | null }[]>`select machine_id as m, project_id as p, data ->> 'title' as title from projects`;
   return new Map(rows.map((r) => [`${r.m}/${r.p}`, r.title ?? r.p]));

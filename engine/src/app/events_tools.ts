@@ -129,7 +129,10 @@ export async function eventsWait(db: Db, waits: Waits, team: string, caller: Cal
   }
 }
 
-/** One project's events before `before` (the newest without it), newest first; `hubWide` adds those of no project. */
+/**
+ * One project's events before `before` (the newest without it), newest first; `hubWide` adds those of no project.
+ * Only what the asker sees: a page of the events of whoever asks.
+ */
 export async function eventsList(tx: Tx, caller: Caller, input: EventsListInput): Promise<EventsListOutput> {
   const r = input.projectRef;
   requireRole(caller, "read", r.machineId);

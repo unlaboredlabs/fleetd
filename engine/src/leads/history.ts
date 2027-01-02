@@ -5,6 +5,7 @@ import type { ProjectRef } from "fleetd/contracts";
 import { HISTORY_MAX_BYTES, historySize } from "fleetd/shared/history_copy";
 import type { Service, Tx } from "../area.ts";
 import { objects, room } from "../artifacts/objects.ts";
+import { forEveryBot } from "../hidden.ts";
 import { CLONE_TIMEOUT_MS } from "../projects/discover.ts";
 import { stillKept } from "../projects/erase.ts";
 import { ExecutorError, executors, READ_TIMEOUT_MS } from "../tasks/executor/index.ts";
@@ -14,13 +15,13 @@ import { botHistoryAt, historyGet, type StoredHistory } from "./kept_history.ts"
 /** Where the bot's lead is or last was; of a repo added to bots, where one of theirs is that has it there. None with no
  * lead yet, or once its computer was removed. */
 export const leadsAt = async (tx: Tx, r: ProjectRef): Promise<string[]> =>
-  (await tx<{ at: string }[]>`
+  (await forEveryBot(tx, "a repo is at work where any bot's lead is", () => tx<{ at: string }[]>`
     select coalesce(thread_machine, machine_id) as at from leads where machine_id = ${r.machineId} and project_id = ${r.projectId}
     union select l.at from repos b
       join (select machine_id, project_id, coalesce(thread_machine, machine_id) as at from leads) l on l.machine_id = b.machine_id and l.project_id = b.project_id
       where b.checkout_machine_id = ${r.machineId} and b.checkout_project_id = ${r.projectId} and b.project_id <> ${r.projectId}
         and (l.at = ${r.machineId} or exists (select 1 from project_checkouts c
-          where c.bot_machine_id = b.machine_id and c.bot_project_id = b.project_id and c.repo_name = b.name and c.run_machine_id = l.at))`
+          where c.bot_machine_id = b.machine_id and c.bot_project_id = b.project_id and c.repo_name = b.name and c.run_machine_id = l.at))`.execute())
   ).map((x) => x.at);
 
 /** Whether the bot works on `on` (`leadsAt`), with no lead yet the computer it was made on. */

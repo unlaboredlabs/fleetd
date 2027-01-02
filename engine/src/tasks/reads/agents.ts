@@ -4,7 +4,6 @@
 // lane is built as the orders board builds it (src/orders/board.ts); what a lane says of its thread is what the machine's stream last
 // wrote (`tracked`, src/tasks/executor/store.ts), where the hub reads its executor's memory. The hub's sort and its
 // rows are imported (fleetd/hub/agents/sort).
-// Only what the asker sees: the list of agents is of the bots of whoever asks.
 import type { AgentRow, AgentsListInput, AgentsListOutput, Change, Lead, PrRef, ProjectRef, Task, TaskState, ThreadRef } from "fleetd/contracts";
 import { AGENTS_MAX, ENDED_SCAN, row, sortRows, TASK_SCAN } from "fleetd/hub/agents/sort";
 import { isoMs } from "fleetd/hub/store/time";
@@ -34,6 +33,7 @@ async function readableProjects(tx: Tx, caller: Caller, only: ProjectRef | undef
   return out;
 }
 
+/** Only what the asker sees: the list of agents is of the bots of whoever asks. */
 async function tasksIn(tx: Tx, project: ProjectRef | undefined, state: TaskState, limit: number, endedSince?: string): Promise<Task[]> {
   const rows = project
     ? endedSince !== undefined
@@ -86,6 +86,7 @@ async function seen(tx: Tx, refs: ThreadRef[], sources: Sources): Promise<(r: Th
  * Every agent in scope as a row, sorted, and whether the list was cut to `max`: the projects and tasks, then each
  * project's changes, lead and lead profile and the team's default profile, then every lane's thread, each step's reads sent together: a few round
  * trips however many projects and agents.
+ * Only what the asker sees: the list of agents is of the bots of whoever asks.
  */
 export async function rows(service: Service, tx: Tx, caller: Caller, project: ProjectRef | undefined, endedSince: string | undefined, max: number, sources: Sources, nowMs: number): Promise<[AgentRow[], boolean]> {
   const live = ["running", "queued", "idle"] as const;

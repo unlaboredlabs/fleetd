@@ -275,7 +275,10 @@ export async function mergeReady(tx: Tx, changes: readonly Change[]): Promise<Se
   return new Set(theirs.filter((c) => has(c, WAIT_PERSON, c.patchId!, READY_TO_MERGE) && !has(c, PERSON_RED_WAIT, c.headSha)).map((c) => c.changeId));
 }
 
-/** How many Changes are a person's to merge right now (`mergeReady`), by their bot's "machine/project": one bot's, or every bot's. */
+/**
+ * How many Changes are a person's to merge right now (`mergeReady`), by their bot's "machine/project": one bot's, or every bot's.
+ * Only what the asker sees, counts too: a chat says how many changes wait for a person among the bots of whoever looks.
+ */
 export async function toMerge(tx: Tx, of?: ProjectRef): Promise<Map<string, number>> {
   const told = await tx<{ data: Change; head: string; red: string | null }[]>`
     select c.data, w.head, red.head as red from train_waits w

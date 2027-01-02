@@ -56,6 +56,7 @@ export async function markMissingCounters(tx: Tx, after: number, batch: number):
  * usage fact can still be in another batch or already expired. The order of a task run
  * on another machine also names the bot's home machine. A lead turn can serve several orders. With none,
  * take the last human sender since the previous turn.
+ * Only what the asker sees, counts too: a step of `stepReads`, empty for a viewer who misses a bot.
  */
 export function readRuns(tx: Tx, batch: number, ids?: string[]) {
   return tx<RunSpan[]>`

@@ -9,7 +9,6 @@
 // - A read runs in the request's own transaction, so a long one holds one pooled connection.
 // - Running orders' critical paths are kept a minute per instance and team (`KeptPaths`), at most RUNNING_PATHS worked
 //   out on a read; a finished order's is stored at its end.
-// Only what the asker sees, counts too: the Time page adds up the bots of whoever looks.
 import type {
   Category,
   CategoryTotal,
@@ -148,7 +147,10 @@ async function within(path: Promise<Worked>, ms: number): Promise<Worked | undef
 /** The kinds whose spans a breakdown reads beside a kept path, and joins to it (`ciOf`): a new one makes it stale. */
 const CI_KINDS = [kindCode("change.ci"), kindCode("ci.check")];
 
-/** Batched `keptOrderPath` for many orders: checks staleness in one query and fetches `max(id)` once. */
+/**
+ * Batched `keptOrderPath` for many orders: checks staleness in one query and fetches `max(id)` once.
+ * Only what the asker sees: a path it kept is read again after a newer piece of work its asker sees.
+ */
 async function keptOrderPaths(
   tx: Tx,
   kept: KeptPaths | undefined,
@@ -366,7 +368,10 @@ async function totals(tx: Tx, scope: TimeScope, whole: [number, number] | undefi
   return out();
 }
 
-/** Orders whose span overlaps the period, with their bounds clipped to it: (order, start, end, done). */
+/**
+ * Orders whose span overlaps the period, with their bounds clipped to it: (order, start, end, done).
+ * Only what the asker sees: the Time page adds up the bots of whoever looks.
+ */
 async function ordersIn(tx: Tx, scope: TimeScope, since: number, until: number): Promise<[string, number, number, boolean][]> {
   let clause = "true";
   const args: (string | number)[] = [since, until];
@@ -709,6 +714,7 @@ function fastRepeated(rows: readonly CmdLeanRow[], labels: ReadonlyMap<number, L
   return out.sort((a, b) => b.totalMs - a.totalMs).slice(0, 10);
 }
 
+/** Only what the asker sees, counts too: the Time page adds up the bots of whoever looks. */
 function partialTotalsQuery(tx: Tx, since: number, until: number, whole: [number, number] | undefined, scopeSql: string, scopeArgs: (string | number)[]) {
   if (whole) {
     return tx.unsafe<{ k: string; ms: string; n: string }[]>(
@@ -735,7 +741,10 @@ function partialTotalsQuery(tx: Tx, since: number, until: number, whole: [number
   );
 }
 
-/** Open spans starting inside whole UTC days are absent from `time_rollups`; read them through `time_spans_open`. */
+/**
+ * Open spans starting inside whole UTC days are absent from `time_rollups`; read them through `time_spans_open`.
+ * Only what the asker sees, counts too: the Time page adds up the bots of whoever looks.
+ */
 async function openWholeTotalsQuery(
   tx: Tx,
   from: number,
@@ -901,6 +910,7 @@ async function summed(tx: Tx, scope: TimeScope): Promise<{ own: boolean; until: 
   return { own: !bot, until: oldest?.hour == null ? all.until : Math.floor(Number(oldest.hour) / 24) * DAY };
 }
 
+/** Only what the asker sees, counts too: the Time page adds up the bots of whoever looks. */
 async function fastBreakdown(
   tx: Tx,
   scope: TimeScope,
@@ -1404,6 +1414,7 @@ function materializeInsight(c: InsightCandidate, titles: ReadonlyMap<string, str
   };
 }
 
+/** Only what the asker sees: the Time page adds up the bots of whoever looks. */
 async function fastInsights(
   tx: Tx,
   scope: TimeScope,

@@ -679,7 +679,10 @@ async function optional<T>(tx: Tx, work: () => Promise<T>, warn = true): Promise
   }
 }
 
-/** Every project's row the caller reads (only `only`'s when given), by title, read at `now`. */
+/**
+ * Every project's row the caller reads (only `only`'s when given), by title, read at `now`.
+ * Only what the asker sees: a row for each bot its reader sees.
+ */
 export async function statusRows(service: Service, tx: Tx, caller: Caller, clock: Clock, s: StatusSources = SOURCES, only?: ProjectRef): Promise<ProjectStatusRow[]> {
   const now = clock.now();
   const listed =

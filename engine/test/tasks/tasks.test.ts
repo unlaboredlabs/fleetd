@@ -6,7 +6,8 @@ import { connect, type Db } from "../../src/db.ts";
 import type { Instance } from "../../src/instance.ts";
 import { type Launched, type Machines } from "../../src/tasks/tasks.ts";
 import { starts } from "../../src/tasks/launch.ts";
-import { database, instance, key, mcpClient, project, type TestDb, team } from "../harness.ts";
+import { byPerson, viewing } from "../../src/viewer.ts";
+import { database, instance, key, limitBot, mcpClient, project, type TestDb, team } from "../harness.ts";
 
 const NOW = Date.UTC(2031, 4, 6, 7, 8, 9);
 const AT = "2031-05-06T07:08:09.000Z";
@@ -130,6 +131,20 @@ test("the cap holds across instances: one of two starts takes the slot, the othe
   const [row] = await db.admin<{ data: Task }[]>`select data from tasks where team_id = ${t.id} and n = ${Number(waits.taskId.slice(1))}`;
   expect(row?.data).toMatchObject({ state: "running", threadRef: { machineId: "m1", threadId: `thread-${waits.taskId}` } });
   expect(row?.data.queuedReason).toBeUndefined();
+});
+
+test("a slot freed by somebody who doesn't see the limited bot goes to its agent that waits", async () => {
+  reset();
+  const t = await fresh("cap-limited", 1);
+  const runs = await t.add("First");
+  await starts(one.service).start(t.id, runs.taskId);
+  const pay = await project(db, t.id, "m1", "pay");
+  await limitBot(db, t.id, { machineId: "m1", projectId: "pay" }, [], false);
+  const waits = await starts(one.service).create(t.id, { ...pay, title: "Second", kind: "write", prompt: "Do this" });
+  await starts(one.service).start(t.id, waits.taskId);
+  expect(t.launches()).toEqual([runs.taskId]);
+  await viewing(byPerson("p_adaadaada"), () => starts(two.service).release(t.id, runs.taskId));
+  expect(t.launches()).toEqual([runs.taskId, waits.taskId]);
 });
 
 test.each([false, true])("a failed start tells the lead and the app the same reason (queued: %s)", async (queued) => {
