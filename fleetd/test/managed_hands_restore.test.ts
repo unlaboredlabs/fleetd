@@ -761,9 +761,9 @@ await import(${JSON.stringify(UNPACK)});
     "its removal": { script: "rm -r one", own: { one: "gone" }, disk: [] },
     "its move": { script: "mv one moved", own: { one: "gone", moved: "dir", "moved/a": "file", "moved/b": "file", "moved/c": "file", "moved/in": "dir", "moved/in/d": "file", "moved/in/e": "file" }, disk: ["moved", "moved/a", "moved/b", "moved/c", "moved/in", "moved/in/d", "moved/in/e"] },
   };
-  const again = (keeper: ReturnType<typeof joined>) => PKG.keys().forEach((i) => keeper.send(i, PKG, false, { late: true }));
   /** A place whose database takes nothing more from `part` of the folder's coming on, until `frees`. */
-  async function fullAt(part: "move" | "rows" | "came") {
+  async function fullAt(part: "move" | "rows" | "more rows" | "came", pieces = PKG) {
+    const again = (keeper: ReturnType<typeof joined>) => pieces.keys().forEach((i) => keeper.send(i, pieces, false, { late: true }));
     const at = await setup();
     const { move } = Tree.prototype;
     const { came } = State.prototype;
@@ -775,7 +775,7 @@ await import(${JSON.stringify(UNPACK)});
         return move.call(this, from, path);
       }),
       spyOn(Files.prototype, "putAll").mockImplementation(function (this: Files, ...args) {
-        if (isFull && part === "rows") throw full();
+        if (isFull && (part === "rows" || (part === "more rows" && args[1][0]!.at))) throw full();
         putAll.apply(this, args);
       }),
       spyOn(State.prototype, "came").mockImplementation(function (this: State, path) {
@@ -787,11 +787,11 @@ await import(${JSON.stringify(UNPACK)});
     await first.heard("ready");
     again(first);
     expect(await first.heard("refused")).toEqual({ t: "refused", why: "room" });
-    return { at, first, frees: () => void (isFull = false), [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) };
+    return { at, first, again, frees: () => void (isFull = false), [Symbol.dispose]: () => spies.forEach((spy) => spy.mockRestore()) };
   }
   const NEXT = ["a look", "a new link", "a new link before it and after it", "the lot again", "a new process"] as const;
   /** What the place says of its own after `next`, with room again, until it says that this was all. */
-  async function goesOn({ at, first, frees }: Awaited<ReturnType<typeof fullAt>>, next: (typeof NEXT)[number], script: string) {
+  async function goesOn({ at, first, again, frees }: Awaited<ReturnType<typeof fullAt>>, next: (typeof NEXT)[number], script: string) {
     let keeper = first;
     const links = [first];
     const anew = async () => {
@@ -835,6 +835,32 @@ await import(${JSON.stringify(UNPACK)});
         expect(Object.keys(some).filter((path) => some[path] === "gone" && own[path] !== "gone" && !(own.one && path.startsWith("one/")))).toEqual([]);
       }
       expect(isGone("one/in/e")).toBe(own.one === "gone");
+      expect(end.disk).toEqual(disk);
+    });
+  }
+
+  // The command goes on for long enough that a look in between has found what it did.
+  const NAMED = [[dir("one"), dir("one/in"), dir("one/in/deep"), file("one/a", "a"), file("one/in/deep/d", "d")], [file("two/f", "f")]];
+  const REPLACED: Record<string, { part: "rows" | "more rows"; pieces: typeof PKG; script: string; own: Record<string, string>; disk: string[] }> = {
+    "a file in its place": { part: "rows", pieces: NAMED, script: "rm -r one; echo mine > one", own: { one: "file" }, disk: ["one"] },
+    "a link in its place": { part: "rows", pieces: NAMED, script: "rm -r one; ln -s two one", own: { one: "link" }, disk: ["one"] },
+    "a file in the place of a folder in it": { part: "rows", pieces: NAMED, script: "rm -r one/in; echo mine > one/in", own: { "one/in": "file" }, disk: ["one", "one/a", "one/in"] },
+    "its removal, with more folders than are written down at once": {
+      part: "more rows",
+      pieces: [[dir("one"), ...Array.from({ length: 1_200 }, (_, i) => dir(`one/${i}`))], [file("two/f", "f")]],
+      script: "rm -r one",
+      own: { one: "gone" },
+      disk: [],
+    },
+  };
+  for (const [what, { part, pieces, script, own, disk }] of Object.entries(REPLACED)) for (const next of NEXT) {
+    test(`says nothing of what was in it after ${what}, by ${next}`, async () => {
+      using at = await fullAt(part, pieces);
+      const end = await goesOn(at, next, `${script}; sleep 0.6`);
+      for (const some of end.said ? [end.said, end.own] : [end.own]) {
+        expect(some).toMatchObject(own);
+        expect(Object.keys(some).filter((path) => some[path] !== "gone" && !disk.includes(path))).toEqual([]);
+      }
       expect(end.disk).toEqual(disk);
     });
   }

@@ -1228,10 +1228,10 @@ export class Files {
   }
 
   /** The rows of what came in it. No notice of it may be read before all of them are there: each tells what it changed from.
-   * `past`: some may have been, so a row that is here by now is newer. */
+   * `past`: some may have been, so a row that is here by now is newer, and nothing is in what is no folder any more. */
   putAll(path: string, all: readonly Here[], past = false): void {
     for (const { at, kind, ino, size, mode, mtime, ctime, hash = null } of all) {
-      if (past && this.get(path + at)) continue;
+      if (past && (this.get(path + at) || !this.#isFolder(split(path + at).dir))) continue;
       this.#put.run({ ...split(path + at), kind, ino, size, mode, mtime, ctime, young: 0, hash, lot: 0, bytes: 0, held: 0, went: 0 });
     }
   }
@@ -1910,6 +1910,10 @@ export class Files {
   }
   #leftOut(path: string): boolean {
     return this.tree.roots.includes(path) || !!this.#part(path)?.not.test(path);
+  }
+  /** Whether it is a folder as far as the index knows. Our own and those around them have no row. */
+  #isFolder(path: string): boolean {
+    return this.get(path)?.kind === "dir" || this.tree.roots.includes(path) || this.#around(path);
   }
   /** Whether it is on the way to one of our folders, which lies in another. */
   #around(path: string): boolean {
