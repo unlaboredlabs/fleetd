@@ -136,7 +136,13 @@ async function record(tx: Tx, h: Held, fingerprint: string, m: string): Promise<
     const api = await accounts.hubApi(tx, true);
     if (!api) return "gone";
     const on = api.endpoint === h.endpoint ? put(api.sealedOn) : undefined;
-    if (!on) return "again";
+    if (!on) {
+      const rest = api.sealedOn.filter((x) => x.machineId !== m);
+      if (rest.length > 0 && rest.length !== api.sealedOn.length) {
+        await accounts.putHubApi(tx, { ...api, sealedOn: rest });
+      }
+      return "again";
+    }
     await accounts.putHubApi(tx, { ...api, sealedOn: on });
     return "recorded";
   }

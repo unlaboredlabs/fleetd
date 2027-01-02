@@ -132,7 +132,7 @@ const keyRecord = <T extends { endpoint?: string; sealedOn: ClaudeSealedOn[] }>(
   const on = now.endpoint === endpoint ? holding(now.sealedOn, m, fingerprint) : undefined;
   if (!on) {
     const rest = now.sealedOn.filter((x) => x.machineId !== m);
-    if (now.endpoint !== endpoint && rest.length > 0 && rest.length !== now.sealedOn.length) {
+    if (rest.length > 0 && rest.length !== now.sealedOn.length) {
       await put(tx, { ...now, sealedOn: rest });
     }
     return "again";

@@ -53,7 +53,7 @@ type KeyCall = {
 class Node {
   readonly holds = new Map<string, { value: string; endpoint?: string }>();
   afterReply?: (call: KeyCall) => Promise<void> | void;
-  onDeliver?: (call: KeyCall) => Promise<void> | void;
+  onDeliver?: (call: KeyCall, value: string) => Promise<void> | void;
   private readonly secret = new Uint8Array(randomBytes(32));
   node!: FakeNode;
 
@@ -121,11 +121,11 @@ class Node {
       value = Buffer.from(opened).toString("utf8");
     }
     if (value === undefined) return ok({ kind });
+    const deliverHook = this.onDeliver;
+    if (deliverHook && c.set.sealed !== undefined) await deliverHook(c, value);
     this.holds.set(k, { value, ...(c.set.endpoint !== undefined ? { endpoint: c.set.endpoint } : {}) });
     const hook = this.afterReply;
     if (hook && c.set.sealed === undefined) await hook(c);
-    const deliverHook = this.onDeliver;
-    if (deliverHook && c.set.sealed !== undefined) await deliverHook(c);
     ok({ kind, fingerprint: fingerprintOf(value) });
   }
 }
@@ -266,5 +266,55 @@ for (const spec of [
     expect(row!.data.sealedOn.map((s) => s.machineId).sort()).toEqual(["devbox", "second"]);
     expect(devbox.holds.get(spec.account)?.endpoint).toBe(nextEndpoint);
     expect(second.holds.get(spec.account)?.endpoint).toBe(nextEndpoint);
+  });
+
+  test(`${spec.name}: key replacement mid-delivery does not wedge later endpoint-only saves`, async () => {
+    const { t, owner, admin, devbox } = await setupTeam(`endpoint-replace-spread-${spec.account}`);
+    const endpoint = "https://same.example/v1";
+    const nextEndpoint = "https://next.example/v1";
+    await owner.call(spec.setTool, { sealed: [devbox.seal(spec.initial)], endpoint });
+    const on = { service: one.service, team: t.id };
+    if (spec.account === "hub") {
+      await until(async () => (await db.admin`select 1 from claude_account_copies where team_id = ${t.id}`).length > 0, "copy kept");
+      await toMachines(on);
+    } else {
+      await spreadSecrets(on);
+    }
+
+    // `second` links and receives the initial key; before its reply lands, another admin replaces
+    // the key (keeping the same endpoint) sealed to both machines.
+    const arrived = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const second = new Node(t, "second");
+    second.onDeliver = async (call, value) => {
+      if (call.set?.sealed !== undefined && value === spec.initial) {
+        arrived.resolve();
+        await release.promise;
+      }
+    };
+    await second.link(0);
+    await arrived.promise;
+
+    const replaced = await admin.call<{ refused?: unknown }>(spec.setTool, {
+      sealed: [devbox.seal(spec.replacement), second.seal(spec.replacement)],
+      endpoint,
+    });
+    expect(replaced.refused).toBeUndefined();
+    second.onDeliver = undefined;
+    release.resolve();
+    // Drain the in-flight pass and the retry pass queued when the stale delivery was rejected.
+    if (spec.account === "hub") {
+      await toMachines(on);
+      await toMachines(on);
+    } else {
+      await spreadSecrets(on);
+      await spreadSecrets(on);
+    }
+
+    expect(second.holds.get(spec.account)?.value).toBe(spec.replacement);
+    const saved = await owner.call<{ refused?: unknown }>(spec.setTool, { endpoint: nextEndpoint });
+    expect(saved.refused).toBeUndefined();
+    expect(devbox.holds.get(spec.account)).toEqual({ value: spec.replacement, endpoint: nextEndpoint });
+    expect(second.holds.get(spec.account)).toEqual({ value: spec.replacement, endpoint: nextEndpoint });
   });
 }
