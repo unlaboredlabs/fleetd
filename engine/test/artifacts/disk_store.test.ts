@@ -216,7 +216,7 @@ test("two writers of the same file at the same moment both succeed, including th
   const a = diskStore(dir, PEER_KEY);
   const b = diskStore(dir, PEER_KEY);
   await Promise.all([a.put(at("same/file"), "first", TYPE), b.put(at("same/file"), "second", TYPE)]);
-  expect(["first", "second"]).toContain(text(await a.get(at("same/file"))));
+  expect(["first", "second"]).toContain(text(await a.get(at("same/file"))) ?? "");
   expect(readdirSync(join(dir, "tmp"))).toEqual([]);
 
   // Even when mkdir reports EEXIST because another writer created the folder at the same moment, both writes succeed.
@@ -229,7 +229,7 @@ test("two writers of the same file at the same moment both succeed, including th
   } finally {
     mkdir.mockRestore();
   }
-  expect(["third", "fourth"]).toContain(text(await a.get(at("same/file"))));
+  expect(["third", "fourth"]).toContain(text(await a.get(at("same/file"))) ?? "");
   expect(readdirSync(join(dir, "tmp"))).toEqual([]);
 });
 
