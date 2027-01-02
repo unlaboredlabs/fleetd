@@ -211,6 +211,49 @@ export async function relay(out: Out, secret: accounts.NodeSecret, seals: Claude
   return [held, problems];
 }
 
+/** Restores the current key's endpoint on machines that a stale endpoint-only relay already updated. */
+export async function reconcileEndpoint<T extends { endpoint?: string; sealedOn: ClaudeSealedOn[] }>(
+  out: Out,
+  secret: accounts.NodeSecret,
+  read: (tx: Tx, lock?: boolean) => Promise<T | undefined>,
+  put: (tx: Tx, row: T) => Promise<void>,
+  machines: string[],
+  endpoint: string | undefined,
+  spread: () => void,
+): Promise<void> {
+  let pending = machines;
+  let target = endpoint;
+  for (let attempt = 0; attempt < 3 && pending.length > 0; attempt++) {
+    const set = target !== undefined ? { endpoint: target } : {};
+    const failed: string[] = [];
+    for (const m of pending) {
+      try {
+        if (fingerprintOf(await sessionCall(out, m, secret.call(set))) === undefined) failed.push(m);
+      } catch {
+        failed.push(m);
+      }
+    }
+    const next = await within(out, async (tx) => {
+      const now = await read(tx, true);
+      if (!now) return undefined;
+      if (now.endpoint !== target) {
+        return { endpoint: now.endpoint, machines: pending.filter((m) => now.sealedOn.some((s) => s.machineId === m)) };
+      }
+      if (failed.length > 0) {
+        const rest = now.sealedOn.filter((s) => !failed.includes(s.machineId));
+        if (rest.length > 0 && rest.length !== now.sealedOn.length) await put(tx, { ...now, sealedOn: rest });
+      }
+      return undefined;
+    });
+    if (!next) {
+      if (failed.length > 0) spread();
+      return;
+    }
+    pending = next.machines;
+    target = next.endpoint;
+  }
+}
+
 /**
  * Whether the endpoint refuses the key in `seals`, or Claude the person's token there (401 or 403), tried once on the
  * first machine that can try one it doesn't keep: a computer of the team's, or the hosted runner. Anything else (no such machine, no answer, a gateway
@@ -291,10 +334,26 @@ export const tools: NonNullable<Area["tools"]> = labelled(REMOVED, ["claude_hub_
       updatedAt: isoMs(out.clock.now()),
       updatedBy: refOf(by),
     };
-    const missing = await within(out, async (tx) => {
+    const wrote = await within(out, async (tx) => {
+      if (seals.length === 0) {
+        const now = await accounts.hubApi(tx, true);
+        if (!now) throw new ToolError("invalid", "The workspace has no API key to keep.", "Paste the key: the app seals it to each machine.");
+        const sameBefore = before!.sealedOn.some((b) => now.sealedOn.some((s) => s.fingerprint === b.fingerprint));
+        const allCurrent = held.every((h) => now.sealedOn.some((s) => s.fingerprint === h.fingerprint));
+        if (!sameBefore || !allCurrent) {
+          const beforeIds = new Set(before!.sealedOn.map((s) => s.machineId));
+          const machines = now.sealedOn.filter((s) => beforeIds.has(s.machineId)).map((s) => s.machineId);
+          return { stale: { endpoint: now.endpoint, machines } };
+        }
+      }
       await accounts.putHubApi(tx, api);
-      return await missingOn(tx, api.sealedOn);
+      return { missing: await missingOn(tx, api.sealedOn) };
     });
+    if (wrote.stale) {
+      await reconcileEndpoint(out, accounts.claudeSecret({ kind: "hub" }), accounts.hubApi, accounts.putHubApi, wrote.stale.machines, wrote.stale.endpoint, () => void toMachines(out));
+      throw new ToolError("invalid", "The workspace's API key changed while saving the endpoint.", "Save the endpoint again.");
+    }
+    const missing = wrote.missing;
     // Kept for the hosted runner, and brought to it if the app sealed it nothing (./claude_runner.ts). A lead Claude
     // refused for its sign-in carries on with this one, once the runner holds it too.
     void toMachines(out).finally(() => signedInAgain(out));
