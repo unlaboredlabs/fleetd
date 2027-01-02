@@ -689,8 +689,6 @@ export class SessionService {
   #spawning = new Map<string, Promise<unknown>>();
   /** Sessions whose brief was copied for a start (`#firstMessage`) that hasn't ended or handed over yet (`#copyDone`). */
   readonly #copied = new Set<string>();
-  /** Sessions whose brief got shorter since their last start began: the program of that one has it as it was. */
-  readonly #olderBrief = new Set<string>();
   /** Worktree removals under way, by storage owner; aborted by an interrupt, as its agent goes on again (`#interrupt`). */
   #removing = new Map<string, AbortController>();
   /** The clean-up `freeWaiting` has under way. */
@@ -1382,7 +1380,6 @@ export class SessionService {
     // One transaction: the change's own rows (a message, an item) and the session's with its runs land together, so a
     // node that dies part way through finds the change made or not, never a message whose run was never stored.
     const receipts: MachineEventFrame[] = [];
-    let shorterBrief = false;
     const { c, out, changed, frame } = this.store.tx(() => {
       const row = this.#session(id);
       const runs = turnId === undefined ? this.store.runs(id) : this.store.turnRuns(id, turnId);
@@ -1393,7 +1390,6 @@ export class SessionService {
       const cut = (part: string) => {
         const message = this.store.message(id, brief()!);
         if (message) this.#putMessage(c, { ...message, text: without(message.text, part) });
-        shorterBrief = true;
       };
       const inputs = new Inputs(id, (r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), known, { runId: brief, cut, copied: () => this.#copied.has(id), atWork: () => this.#live.has(id) && row.summary.activeRunId !== undefined });
       for (const k of ["unsent", "unsentRunIds", "carriedInputs", "steerTracks"] as const) delete row.local[k];
@@ -1463,11 +1459,7 @@ export class SessionService {
     if (frame) this.#machine(frame);
     if (c.row.summary.activeRunId) this.#active.add(id);
     else this.#active.delete(id);
-    // A program still has its brief as it started with it, for when it compacts: the next one has it as it is now.
-    if (shorterBrief) {
-      this.#olderBrief.add(id);
-      if (!c.row.summary.activeRunId) this.#closeOlderBrief(id);
-    }
+    if (!c.row.summary.activeRunId || c.row.local.legacyWaiting) this.#closeOlderBrief(id);
     if (c.row.local.legacyWaiting && c.row.summary.activeRunId) this.#releaseLegacy(id, c);
     return out;
   }
@@ -2420,7 +2412,6 @@ export class SessionService {
       if (moved) this.#closeForAccount(id);
       this.#takeNewTools(id, runId, saved);
       this.#closeSignedOut(id);
-      this.#closeOlderBrief(id);
     }
     // A run waiting out a node retry goes again now, ahead of this message, rather than hold it behind the wait.
     this.#retryNow(id);
@@ -2668,7 +2659,7 @@ export class SessionService {
     const [live, note] = started;
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     // Stopped while the process started: it never goes.
-    if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return;
+    if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return this.#closeOlderBrief(id);
     live.lastActive = Date.now();
     if (alias) {
       const active = this.update(id, (c) => {
@@ -2787,6 +2778,7 @@ export class SessionService {
   /** `ahead`: started with no send (`SessionLaunch.ahead`), so its note waits with the launch's prompt for the first. */
   async #spawn(id: string, stages: Stages, ahead = false): Promise<[Live, string | undefined]> {
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
+    this.#closeOlderBrief(id);
     const current = this.#live.get(id);
     // `ending`: its process is gone, and the pump has yet to come to the exit.
     if (current && !current.closing && !current.died && !current.link.ending) return [current, undefined];
@@ -2796,7 +2788,8 @@ export class SessionService {
     }
     await this.#scrubs.get(id);
     if (this.#stopping) throw new Refusal("runner_unavailable", "the node is stopping");
-    this.#olderBrief.delete(id);
+    // Read before this start copies it: one that changes in between counts as older.
+    const brief = this.#briefMark(id);
     // A person's own sign-in removed since its last start: the workspace's key from now on where that is theirs to use,
     // else a plain refusal (`#signedOut`).
     // The account this start is for: a fallback to the workspace's key below still runs that account's turns.
@@ -2930,6 +2923,8 @@ export class SessionService {
     if (paid) latest.local.paid = paid;
     else delete latest.local.paid;
     delete latest.local.stoppedRetryIds;
+    if (brief === undefined) delete latest.local.startedBrief;
+    else latest.local.startedBrief = brief;
     latest.local.pid = link.pid;
     const start = startOf(link.pid);
     if (start !== undefined) latest.local.pidStart = String(start);
@@ -3207,8 +3202,18 @@ exec /bin/sh "$@"
    * here on may still go along until that start has ended or handed over (`#copyDone`). */
   #firstMessage(id: string): string | undefined {
     this.#copied.add(id);
+    return this.#brief(id);
+  }
+
+  #brief(id: string): string | undefined {
     const first = this.store.runs(id)[0];
     return first ? this.store.message(id, first.id)?.text : undefined;
+  }
+
+  /** An agent's brief as it is stored now, to tell whether its program started with the same (`#closeOlderBrief`). */
+  #briefMark(id: string): string | undefined {
+    const brief = this.#session(id).local.role === "worker" ? this.#brief(id) : undefined;
+    return brief === undefined ? undefined : createHash("sha256").update(brief).digest("hex").slice(0, 16);
   }
 
   /** A start ended or handed over: the next one under way, if any, may have copied the brief too. */
@@ -4501,8 +4506,18 @@ exec /bin/sh "$@"
     this.#closeBetweenTurns(id, "its next turn runs on another account");
   }
 
+  /** A program keeps the brief it started with, for when it compacts. Once the stored one differs, it ends as soon as
+   * no run is with it, and the next turn starts with the brief as it is now. One started before a brief was there, or
+   * by an older node, has none to compare. */
   #closeOlderBrief(id: string): void {
-    if (this.#olderBrief.has(id)) this.#closeBetweenTurns(id, "a message that came with its brief was taken off it");
+    const live = this.#live.get(id);
+    const local = this.store.session(id)?.local;
+    if (!live || live.closing || !local?.startedBrief) return;
+    const brief = this.#briefMark(id);
+    if (brief === undefined || brief === local.startedBrief) return;
+    const elsewhere = (run: string) => this.#dispatching.has(run) || this.#retryWaits.has(run) || !!local.legacyWaiting?.ids.includes(run);
+    if (this.store.runs(id).some((r) => isActive(r.status) && !elsewhere(r.joinedTo ?? r.id))) return;
+    this.#closeBetweenTurns(id, "a message that came with its brief was taken off it");
   }
 
   #closeBetweenTurns(id: string, why: string): void {

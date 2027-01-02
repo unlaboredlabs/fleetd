@@ -53,6 +53,8 @@ export type SessionLocal = Before & {
   started: boolean;
   pid?: number;
   pidStart?: string;
+  /** The brief its last process started with, as a hash (sessions `#closeOlderBrief`). */
+  startedBrief?: string;
   /** What the process under way runs on, where known (sessions `paidOf`), kept for a node that adopts it. */
   paid?: "key" | "plan";
   allowedTools?: string[];

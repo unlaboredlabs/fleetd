@@ -34,6 +34,8 @@ let onInterrupt: () => unknown;
 let survives: boolean;
 /** Whether its program goes as soon as it is there. */
 let goes: boolean;
+/** Whether its program is still there some time after it was told to go. */
+let busy: boolean;
 const { ok } = hubCalls(() => service);
 const config = () => sessionConfig(home.dir, { retryScheduleMs: [60_000] });
 const row = () => service.store.session(ID)!;
@@ -58,7 +60,7 @@ beforeEach(async () => {
   const repo = join(home.dir, "repo");
   gitRepo(repo);
   ID = "devbox-agent";
-  [heard, gate, starts, takes, seq, survives, goes] = [[], undefined, 0, true, 0, false, false];
+  [heard, gate, starts, takes, seq, survives, goes, busy] = [[], undefined, 0, true, 0, false, false, false];
   onInterrupt = () => ended(heard.at(-1)!.run);
   const link = () =>
     HostLink.open({
@@ -77,7 +79,7 @@ beforeEach(async () => {
                 await emit({ RunEnded: { run_id, outcome: { Completed: { text: "Done." } }, usage: null } });
               })();
             } else if (command === "Interrupt") void onInterrupt();
-            else if (typeof command === "object" && "Shutdown" in command) handlers.close();
+            else if (typeof command === "object" && "Shutdown" in command && !busy) handlers.close();
             return data.length;
           },
           end: handlers.close,
@@ -739,7 +741,7 @@ for (const on of ["the workspace's key", "Claude"])
     }
   });
 
-test("a person stops an agent while a start has its brief, and that start comes up: its program has the message that came with it, the next one doesn't", async () => {
+test("a person stops an agent while a start has its brief, and that start comes up: the next turn gets a program without the message that came with it", async () => {
   await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
   await interrupt("b1");
   await stoppedBy("b1");
@@ -747,18 +749,74 @@ test("a person stops an agent while a start has its brief, and that start comes 
   const go = await startingNext("b2");
   await interrupt();
   const sent = send("b3", "what now");
+  expect(compactHook()).toContain("and count them");
   await go();
   await sent;
   await completed("b3");
   expect(heard.map((h) => h.run)).toEqual(["b1", "b3"]);
-  expect(compactHook()).toContain("and count them");
   expect(await told("b1")).toEqual(["held", "unacknowledged"]);
-  expect(await next("b4")).toBe("go on");
   expect(compactHook()).toContain("the second brief");
   expect(compactHook()).not.toContain("and count them");
+  const before = starts;
+  expect(await next("b4")).toBe("go on");
+  expect(starts).toBe(before);
 });
 
-test("a person stops an agent whose program still has the run behind: the message that came with its brief is gone from the next turn's", async () => {
+for (const restarts of [false, true])
+  test(`a person stops an agent's first start, which comes up${restarts ? ", and the node restarts" : ""}: the next turn gets a program without the message that came with its brief`, async () => {
+    const held = Promise.withResolvers<void>();
+    const before = starts;
+    gate = held.promise;
+    const launch = firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" }).catch(() => {});
+    await until("its program to be starting", () => starts > before);
+    await interrupt();
+    expect(compactHook()).toContain("and count them");
+    gate = undefined;
+    // The node goes before the program does, and the next one finds it there.
+    busy = survives = restarts;
+    held.resolve();
+    await until("its program to come up", () => starts === before + 1 && row().local.started);
+    if (restarts) {
+      expect(row().local.pid).toBeDefined();
+      busy = false;
+      await restart();
+    }
+    await until("its program to be gone", () => row().local.pid === undefined);
+    expect(await next("b2")).toBe("go on");
+    await launch;
+    expect(starts).toBe(before + 2);
+    expect(compactHook()).toContain("the second brief");
+    expect(compactHook()).not.toContain("and count them");
+  });
+
+for (const restarts of [false, true])
+  test(`a person stops an agent whose program still has the run behind${restarts ? ", and the node restarts" : ""}: the message that came with its brief is gone from the next turn's`, async () => {
+    await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+    await send("b2", "and then the sixth");
+    onInterrupt = async () => {
+      await ended("b1");
+      await emit({ RunStarted: { run_id: "b2" } });
+    };
+    void interrupt("b1").catch(() => {});
+    await until("the run behind to begin", () => run("b2")?.startedAt);
+    onInterrupt = () => ended("b2");
+    // The node goes before the program does, and the next one finds it there.
+    busy = survives = restarts;
+    await interrupt();
+    await stoppedBy("b1", "b2");
+    expect(await told("b1")).toEqual(["held", "unacknowledged"]);
+    if (restarts) {
+      expect(row().local.pid).toBeDefined();
+      busy = false;
+      await restart();
+    }
+    await until("its program to be gone", () => row().local.pid === undefined);
+    expect(await next("b3")).not.toContain("and count them");
+    expect(compactHook()).toContain("the second brief");
+    expect(compactHook()).not.toContain("and count them");
+  });
+
+test("a message that came with an agent's brief is sent again while its program is at work, and the node restarts: the program ends its turns first, and the next has the brief without it", async () => {
   await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
   await send("b2", "and then the sixth");
   onInterrupt = async () => {
@@ -767,14 +825,41 @@ test("a person stops an agent whose program still has the run behind: the messag
   };
   void interrupt("b1").catch(() => {});
   await until("the run behind to begin", () => run("b2")?.startedAt);
-  onInterrupt = () => ended("b2");
-  await interrupt();
-  await stoppedBy("b1", "b2");
-  expect(await told("b1")).toEqual(["held", "unacknowledged"]);
-  expect(await next("b3")).not.toContain("and count them");
+  await ok("send", { sessionId: ID, runId: "b3", text: "and count them", steer: { id: "S-b1" } });
+  expect(service.store.message(ID, "b1")?.text).toBe("the second brief");
+  const before = starts;
+  survives = true;
+  await restart();
+  for (const id of ["b2", "b3"]) {
+    expect(row().local.pid).toBeDefined();
+    if (id === "b3") await emit({ RunStarted: { run_id: id } });
+    await ended(id, { Completed: { text: "Done." } });
+    await completed(id);
+  }
+  await until("its program to be gone", () => row().local.pid === undefined);
+  await next("b4");
+  expect(starts).toBe(before + 1);
   expect(compactHook()).toContain("the second brief");
   expect(compactHook()).not.toContain("and count them");
 });
+
+for (const from of ["this", "an older"])
+  test(`an agent's brief is as it was: its program from ${from} node goes on with the next turns, also after a restart`, async () => {
+    await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+    await emit({ RunStarted: { run_id: "b1" } });
+    await emit({ Seen: { run_ids: ["b1"] } });
+    await ended("b1", { Completed: { text: "Done." } });
+    await completed("b1");
+    const before = starts;
+    await next("b2");
+    survives = true;
+    if (from === "this") await restart();
+    else await olderNode({ startedBrief: undefined });
+    await next("b3");
+    await next("b4");
+    expect(starts).toBe(before);
+    expect(heard.map((h) => h.run)).toEqual(["b1", "b2", "b3", "b4"]);
+  });
 
 for (const older of [false, true])
   test(`a message that can't be told apart in an agent's brief stays with it${older ? ", also from an older node" : ""}: it can't be taken back, and its sender never hears that it won't go in`, async () => {
