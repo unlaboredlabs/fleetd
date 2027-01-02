@@ -30,7 +30,8 @@ describe("the page's figures", () => {
   it("shows each hourly rate and the hours each plan buys on the smallest computer", () => {
     const { plans, rates, currency } = BILLING_SAMPLES.plan;
     expect(rates.map((r) => rateWord(r.centsPerHour, currency))).toEqual(["$0.03 an hour", "$0.06 an hour", "$0.12 an hour", "$0.30 an hour"]);
-    expect(plans.map((p) => hoursWord(p.creditsCents, rates))).toEqual(["1,000 hours", "2,000 hours", "8,600 hours"]);
+    expect(plans.map((p) => hoursWord(p.creditsCents, rates))).toEqual(["666 hours", "1,666 hours", "6,666 hours"]);
+    expect(hoursWord(260_00, rates)).toBe("8,666 hours");
   });
 
   it("prices each sample's computer time at its size's rate", () => {

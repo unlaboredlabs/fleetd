@@ -27,9 +27,9 @@ const modelDone = { picked: "claude", claude: claudeDone, google: open, openai: 
 /** Self-hosted: Claude logged in on the workspace's machine. */
 const selfModel = { picked: "claude", claude: { at: "done", what: "Logged in on devbox" }, google: open, openai: open, xai: open } as const;
 const PLANS = [
-  { key: "solo", name: "Solo", priceCents: 2000, creditsCents: 3000, agentsAtOnce: 25 },
-  { key: "team", name: "Team", priceCents: 5000, creditsCents: 7500, agentsAtOnce: 100 },
-  { key: "scale", name: "Scale", priceCents: 20000, creditsCents: 30000, agentsAtOnce: 300 },
+  { key: "solo", name: "Solo", priceCents: 2000, creditsCents: 2000, agentsAtOnce: 25 },
+  { key: "team", name: "Team", priceCents: 5000, creditsCents: 5000, agentsAtOnce: 100 },
+  { key: "scale", name: "Scale", priceCents: 20000, creditsCents: 20000, agentsAtOnce: 300 },
 ] as const;
 const buy = { at: "buy", plans: PLANS, picked: "solo", canBuy: true } as const;
 /** Steps 1 and 2 done: the Start step open on fleetd's computers, not bought yet. */

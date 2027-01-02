@@ -1,7 +1,7 @@
 const PLANS = [
-  { key: "solo", name: "Solo", priceCents: 20_00, creditsCents: 30_00, agentsAtOnce: 25 },
-  { key: "team", name: "Team", priceCents: 50_00, creditsCents: 60_00, agentsAtOnce: 100 },
-  { key: "scale", name: "Scale", priceCents: 200_00, creditsCents: 260_00, agentsAtOnce: 300 },
+  { key: "solo", name: "Solo", priceCents: 20_00, creditsCents: 20_00, agentsAtOnce: 25 },
+  { key: "team", name: "Team", priceCents: 50_00, creditsCents: 50_00, agentsAtOnce: 100 },
+  { key: "scale", name: "Scale", priceCents: 200_00, creditsCents: 200_00, agentsAtOnce: 300 },
 ];
 const TOPUPS = [
   { key: "10", priceCents: 10_00, creditsCents: 10_00 },
@@ -56,7 +56,7 @@ const team = (more: Record<string, unknown> = {}) => ({
   name: "Team",
   status: "active",
   priceCents: 50_00,
-  creditsCents: 60_00,
+  creditsCents: 50_00,
   paidThrough: "2026-11-12T00:00:00.000Z",
   renews: true,
   periodEnd: "2026-11-12T00:00:00.000Z",
@@ -114,7 +114,7 @@ export const BILLING_SAMPLES = {
   /** The spend cap the team set reached this month: bots on fleetd's computers wait. */
   cap: {
     ...base,
-    plan: { key: "solo", name: "Solo", status: "active", priceCents: 20_00, creditsCents: 30_00, paidThrough: "2026-11-04T00:00:00.000Z", renews: true, periodEnd: "2026-11-04T00:00:00.000Z" },
+    plan: { key: "solo", name: "Solo", status: "active", priceCents: 20_00, creditsCents: 20_00, paidThrough: "2026-11-04T00:00:00.000Z", renews: true, periodEnd: "2026-11-04T00:00:00.000Z" },
     credits: { leftCents: 18_30, capCents: 50_00, capSpentCents: 50_00, expiring: null },
     usage: {
       from: "2026-10-04T00:00:00.000Z",
