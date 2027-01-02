@@ -309,7 +309,7 @@ code{font:400 .92em/1 var(--mono);font-variant-ligatures:none}
     <div>
       <h3>Credits</h3>
       <p>Prepaid computer time, from <span data-f="credits-min">$10</span>, valid for <span data-f="credits-months">12</span> months.</p>
-      <p>Without a plan, credits run up to <span data-f="credits-agents">25</span> agents at once.</p>
+      <p>Without a plan, credits run up to <span data-f="credits-agents">10</span> agents at once.</p>
     </div>
   </div>
 </section>
@@ -325,7 +325,7 @@ code{font:400 .92em/1 var(--mono);font-variant-ligatures:none}
     <div class="row"><label for="c-hours">Hours each agent works a day</label><div class="ctl"><input type="range" id="c-hours" min="1" max="24" step="1" value="3"><output for="c-hours" id="c-hours-o">3</output></div></div>
     <div class="row"><label for="c-days">Days a month</label><div class="ctl"><input type="range" id="c-days" min="1" max="31" step="1" value="22"><output for="c-days" id="c-days-o">22</output></div></div>
     <div class="total"><span>Estimated monthly cost</span><b id="c-total" aria-live="polite">$49.50</b></div>
-    <p class="how" id="c-how">No plan needed: up to 25 agents at once run on <b>credits</b>, bought from $10. Your 1,650 hours of computer time ($49.50) come out of them.</p>
+    <p class="how" id="c-how">The <b>Solo</b> plan, $20 a month, runs up to 25 agents at once. Your 1,650 hours of computer time ($49.50) go $29.50 past the $20 it includes, paid from credits.</p>
   </div>
 </section>
 
@@ -401,7 +401,7 @@ code{font:400 .92em/1 var(--mono);font-variant-ligatures:none}
       { key: "team", name: "Team", priceCents: 5000, includedCents: 5000, agentsAtOnce: 100, largest: { cpu: 8, memGb: 16 } },
       { key: "scale", name: "Scale", priceCents: 20000, includedCents: 20000, agentsAtOnce: 300, largest: { cpu: 8, memGb: 16 } },
     ],
-    credits: { agentsAtOnce: 25, minCents: 1000, months: 12, largest: { cpu: 8, memGb: 16 } },
+    credits: { agentsAtOnce: 10, minCents: 1000, months: 12, largest: { cpu: 8, memGb: 16 } },
     sizes: [
       { cpu: 2, memGb: 4, centsPerHour: 3 },
       { cpu: 4, memGb: 8, centsPerHour: 6 },
@@ -413,7 +413,8 @@ code{font:400 .92em/1 var(--mono);font-variant-ligatures:none}
     const plans = Array.isArray(d.plans) ? d.plans.filter((p) => p && typeof p.key === "string" && int(p.priceCents) && int(p.includedCents) && int(p.agentsAtOnce) && p.agentsAtOnce > 0) : [];
     if (plans.length) model.plans = plans.map((p) => ({ ...p, name: typeof p.name === "string" && p.name ? p.name : p.key }));
     const c = d.credits;
-    if (c && int(c.agentsAtOnce) && int(c.minCents) && int(c.months)) model.credits = c;
+    // Show the lower of the fallback and live answer until accounts.fleetd.dev/v1/plans says 10; remove once it does.
+    if (c && int(c.agentsAtOnce) && int(c.minCents) && int(c.months)) model.credits = { ...c, agentsAtOnce: Math.min(c.agentsAtOnce, model.credits.agentsAtOnce) };
     const sizes = Array.isArray(d.sizes) ? d.sizes.filter((s) => sized(s) && int(s.centsPerHour) && s.centsPerHour > 0) : [];
     if (sizes.length) model.sizes = sizes.toSorted((a, b) => a.centsPerHour - b.centsPerHour);
   };

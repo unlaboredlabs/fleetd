@@ -31,7 +31,7 @@ are bought, and limits set, in the desktop or web app.
 | Team | $50 | $50 (1,666 hours) | 100 |
 | Scale | $200 | $200 (6,666 hours) | 300 |
 
-- Leads don't count toward agents at once. With credits and no plan, it's 25.
+- Leads don't count toward agents at once. With credits and no plan, it's 10. Workspaces that bought credits before 2 January 2027 keep 25.
 - Hours are on the smallest computer, at $0.03 an hour; a bigger one uses the same dollars faster.
 - Included time is used before credits, and doesn't roll over.
 - A plan keeps the included computer time it came with when you bought it, unless we give 30 days' notice.

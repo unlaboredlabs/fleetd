@@ -320,3 +320,127 @@ test("site/build.mjs serves PostHog's recorder from the site itself, with its li
   assert.deepEqual(fs.readdirSync(path.join(outDir, "posthog")).sort(), ["LICENSE", "module.js", "recorder.js"]);
   for (const name of Object.keys(POSTHOG_FILES)) assert.equal(fs.readFileSync(path.join(outDir, "posthog", name), "utf8"), `${name} here;\n`);
 });
+
+/** Runs pricing.html's script with a stubbed `fetch` response and returns controls to inspect and drive the calculator. */
+function pricingPage(livePlans) {
+  const html = fs.readFileSync(path.join(HERE, "pricing.html"), "utf8");
+  const scripts = [...html.matchAll(/<script>([\s\S]*?)<\/script>/gu)].map((m) => m[1]);
+  const script = scripts.at(-1);
+  const strip = (s) => s.replace(/<[^>]+>/gu, "");
+  const node = (tag = "div") => {
+    const el = {
+      tag,
+      dataset: {},
+      children: [],
+      attrs: {},
+      listeners: {},
+      style: { setProperty() {} },
+      textContent: "",
+      min: "",
+      max: "",
+      value: "",
+      setAttribute(k, v) { el.attrs[k] = v; },
+      addEventListener(t, fn) { (el.listeners[t] ??= []).push(fn); },
+      replaceChildren(...items) {
+        el.children = items.filter((x) => typeof x === "object");
+        el.textContent = items.map((x) => (typeof x === "string" ? x : x.textContent)).join("");
+      },
+      append(...items) { el.children.push(...items); },
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+    return el;
+  };
+  const ids = new Map();
+  const byId = (id) => {
+    if (!ids.has(id)) ids.set(id, node());
+    return ids.get(id);
+  };
+  for (const m of html.matchAll(/<input[^>]*id="(c-[a-z]+)"[^>]*min="(\d+)"[^>]*max="(\d+)"[^>]*value="(\d+)"/gu)) {
+    Object.assign(byId(m[1]), { min: m[2], max: m[3], value: m[4] });
+  }
+  const fields = new Map();
+  const field = (name) => {
+    if (!fields.has(name)) fields.set(name, node());
+    return fields.get(name);
+  };
+  let settleFetch;
+  const fetched = new Promise((resolve) => { settleFetch = resolve; });
+  vm.runInNewContext(script, {
+    document: {
+      getElementById: byId,
+      querySelector: () => null,
+      querySelectorAll: (sel) => {
+        const m = /^\[data-f="([^"]+)"\]$/u.exec(sel);
+        return m ? [field(m[1])] : [];
+      },
+      createElement: (tag) => node(tag),
+    },
+    addEventListener() {},
+    fleetdTheme: { get: () => "dark", set() {}, apply() {} },
+    AbortController,
+    setTimeout: () => 0,
+    fetch: () => Promise.resolve({ ok: livePlans !== null, json: () => Promise.resolve(livePlans) }).finally(() => setImmediate(settleFetch)),
+  });
+  const set = (id, value) => {
+    const el = byId(id);
+    el.value = String(value);
+    for (const fn of el.listeners.input ?? []) fn();
+  };
+  return {
+    html,
+    initialTotal: strip(/<b id="c-total"[^>]*>([\s\S]*?)<\/b>/u.exec(html)[1]),
+    initialHow: strip(/<p class="how" id="c-how">([\s\S]*?)<\/p>/u.exec(html)[1]),
+    initialCreditsAgents: /data-f="credits-agents">(\d+)</u.exec(html)[1],
+    creditsAgents: () => field("credits-agents").textContent,
+    total: () => byId("c-total").textContent,
+    how: () => byId("c-how").textContent,
+    set,
+    fetched,
+  };
+}
+
+test("pricing page matches its initial markup at load, caps live credits agents at 10, and offers Solo from 11 agents", async () => {
+  const liveOld = {
+    currency: "usd",
+    plans: [
+      { key: "solo", name: "Solo", priceCents: 2000, includedCents: 2000, agentsAtOnce: 25, largest: { cpu: 8, memGb: 16 } },
+      { key: "team", name: "Team", priceCents: 5000, includedCents: 5000, agentsAtOnce: 100, largest: { cpu: 8, memGb: 16 } },
+      { key: "scale", name: "Scale", priceCents: 20000, includedCents: 20000, agentsAtOnce: 300, largest: { cpu: 8, memGb: 16 } },
+    ],
+    credits: { agentsAtOnce: 25, minCents: 1000, months: 12, largest: { cpu: 8, memGb: 16 } },
+    sizes: [
+      { cpu: 2, memGb: 4, centsPerHour: 3 },
+      { cpu: 4, memGb: 8, centsPerHour: 6 },
+      { cpu: 8, memGb: 16, centsPerHour: 12 },
+    ],
+  };
+  const page = pricingPage(liveOld);
+  assert.equal(page.initialCreditsAgents, "10");
+  assert.equal(page.creditsAgents(), page.initialCreditsAgents);
+  assert.equal(page.total(), page.initialTotal);
+  assert.equal(page.how(), page.initialHow);
+  assert.match(page.how(), /^The Solo plan, \$20 a month/u);
+
+  // Even while /v1/plans still returns 25 for credits, the page keeps 10.
+  await page.fetched;
+  assert.equal(page.creditsAgents(), "10");
+  assert.equal(page.how(), page.initialHow);
+
+  // At 10 agents: credits ($19.80) beats Solo ($20).
+  page.set("c-agents", 10);
+  assert.equal(page.total(), "$19.80");
+  assert.match(page.how(), /^No plan needed: up to 10 agents at once run on credits/u);
+
+  // From 11 agents: Solo is offered, never credits, even for low usage ($0.33).
+  page.set("c-agents", 11);
+  page.set("c-hours", 1);
+  page.set("c-days", 1);
+  assert.equal(page.total(), "$20");
+  assert.match(page.how(), /^The Solo plan, \$20 a month, runs up to 25 agents at once\./u);
+
+  // If live /v1/plans reports an even lower cap, the lower number wins.
+  const lower = pricingPage({ ...liveOld, credits: { ...liveOld.credits, agentsAtOnce: 8 } });
+  await lower.fetched;
+  assert.equal(lower.creditsAgents(), "8");
+});
