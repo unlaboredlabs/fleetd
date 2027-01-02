@@ -56,6 +56,10 @@ export type Brief = {
   runId: () => string | undefined;
   /** Takes `part` off it where it is stored, which is what everyone reads that gives the agent its brief again. */
   cut: (part: string) => void;
+  /** Whether a start under way has copied it, and hands it over as it was then. */
+  copied: () => boolean;
+  /** Whether its program still has a run active, with the brief as it started with it. */
+  atWork: () => boolean;
 };
 
 /** `text` without the last `part` of it. */
@@ -93,7 +97,7 @@ export class Inputs {
    * message that came with the brief is taken off it, and one that can't be told apart there may still go along. */
   #over(i: Input, stage: SteerReceipt["stage"], reason?: string): void {
     const gone = stage === "failed" || stage === "withdrawn";
-    if (gone && i.part !== undefined) this.#cut(i);
+    if (gone && this.#apart(i)) this.#cut(i);
     else if (gone && i.steers.length && this.#isBrief(i)) {
       const brief = this.brief!.runId();
       const its = i.steers.filter((id) => (i.from?.[id] ?? i.runId) === brief);
@@ -102,6 +106,12 @@ export class Inputs {
     }
     this.#tell(i, stage, reason === undefined ? {} : { reason });
     i.steers = [];
+  }
+
+  /** Whether what came with the brief can still be taken off it: not once a start has copied the whole, nor, while it is
+   * held, from a program at work or a note that a start left for the next. */
+  #apart(i: Input): boolean {
+    return i.part !== undefined && !this.brief?.copied() && !(i.carrier === null && this.brief?.atWork()) && !this.held.some((n) => !isMessage(n) && n.text?.includes(i.part!));
   }
 
   #cut(i: Input): void {
@@ -148,7 +158,7 @@ export class Inputs {
       if (!i.steers.some((id) => steers.includes(id))) continue;
       i.steers = i.steers.filter((id) => !steers.includes(id));
       if (i.carrier !== null || i.steers.length || i.runs !== undefined) continue;
-      if (i.part !== undefined) this.#cut(i);
+      if (this.#apart(i)) this.#cut(i);
       else if (!this.#isBrief(i)) i.state = "closed";
     }
     this.all = this.all.filter((i) => i.carrier !== null || open(i));
@@ -250,7 +260,7 @@ export class Inputs {
 
   /** Whether the message of `runId` is in one text with others or with the brief, and can't be taken back. */
   inOneText(runId: string): boolean {
-    return this.all.some((i) => (i.runs === undefined ? i.runId === runId && i.part === undefined && this.#isBrief(i) : i.carrier === runId || !!i.runs?.includes(runId)));
+    return this.all.some((i) => (i.runs === undefined ? i.runId === runId && !this.#apart(i) && this.#isBrief(i) : i.carrier === runId || !!i.runs?.includes(runId)));
   }
 
   /** Taken back, by its sender or (`byStop`) by a stop that ends what waits too. Of what the run brought for others, a

@@ -601,7 +601,8 @@ test("the message that came with an agent's brief is taken back while both are h
   expect(compacted).not.toContain("and count them");
 });
 
-test("the message that came with an agent's brief is taken back, then the agent moves to the workspace's key: its brief goes along without it", async () => {
+/** An agent on a person's own Google sign-in has its first start stopped. Returns what removes that sign-in. */
+async function onOwnSignin(): Promise<() => void> {
   await onAntigravity();
   const mine = join(config().home, "model-accounts", "google", "p_bbbbbbbb");
   mkdirSync(join(mine, "antigravity-cli"), { recursive: true });
@@ -610,13 +611,104 @@ test("the message that came with an agent's brief is taken back, then the agent 
   await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" }, { profile: "gemini", model: "gemini-4-neon", effort: "high", modelAccount, keyFallback: true });
   await interrupt("b1");
   await stoppedBy("b1");
+  return () => rmSync(mine, { recursive: true });
+}
+
+test("the message that came with an agent's brief is taken back, then the agent moves to the workspace's key: its brief goes along without it", async () => {
+  const signOut = await onOwnSignin();
   expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: true });
-  rmSync(mine, { recursive: true });
+  signOut();
   const text = await next("b2");
   expect(row().local.modelAccount).toEqual({ provider: "google", account: { kind: "hub" } });
   expect(text).toContain("the second brief");
   expect(text).not.toContain("and count them");
 });
+
+/** `runId` comes for an agent whose first start was stopped, and its start waits until the answer is called, which
+ * answers with what its program got. */
+async function startingNext(runId: string): Promise<(fails?: Error) => Promise<string | undefined>> {
+  const held = Promise.withResolvers<void>();
+  const before = starts;
+  gate = held.promise;
+  takes = true;
+  const sent = send(runId, "go on").catch(() => {});
+  await until("its program to be starting", () => starts > before);
+  return async (fails) => {
+    gate = undefined;
+    if (fails) held.reject(fails);
+    else held.resolve();
+    await sent;
+    return heard.at(-1)?.text;
+  };
+}
+const programGone = async () => {
+  host.close();
+  await until("the program to be gone", () => row().local.pid === undefined);
+};
+const compactHook = () => JSON.stringify(JSON.parse(readFileSync(join(config().home, "sessions", ID, "settings.json"), "utf8")).hooks.SessionStart);
+
+for (const on of ["the workspace's key", "Claude"])
+  test(`a start on ${on} has the brief already as the message that came with it is to be taken back: it can't be, and goes in`, async () => {
+    if (on === "Claude") {
+      await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+      await interrupt("b1");
+      await stoppedBy("b1");
+      await programGone();
+    } else (await onOwnSignin())();
+    const go = await startingNext("b2");
+    expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: false });
+    const text = await go();
+    await completed("b2");
+    if (on === "Claude") expect(compactHook()).toContain("and count them");
+    expect(text).toMatch(/isn't known whether you got it[^]*the second brief\n\nand count them\n\ngo on$/);
+    expect(await told("b1")).toEqual(["held", "delivered", "unacknowledged"]);
+  });
+
+test("a start that had the brief fails: the message that came with it can be taken back again, and goes in no more", async () => {
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+  await interrupt("b1");
+  await stoppedBy("b1");
+  await programGone();
+  const go = await startingNext("b2");
+  expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: false });
+  await go(new Error("no room"));
+  await until("its end", () => run("b2")?.status === "failed");
+  expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: true });
+  expect(await next("b3")).not.toContain("and count them");
+  expect(compactHook()).not.toContain("and count them");
+});
+
+test("an agent's program still has the run behind as the message that came with its brief is to be taken back: it can't be, and goes again", async () => {
+  await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+  await send("b2", "and then the sixth");
+  onInterrupt = async () => {
+    await ended("b1");
+    await emit({ RunStarted: { run_id: "b2" } });
+  };
+  void interrupt("b1").catch(() => {});
+  await until("the run behind to begin", () => run("b2")?.startedAt);
+  expect(await ok("withdraw", { sessionId: ID, runId: "b1" })).toMatchObject({ cancelled: false });
+  await ended("b2");
+  await stoppedBy("b1", "b2");
+  expect(await next("b3")).toMatch(/isn't known whether you got it[^]*the second brief\n\nand count them[^]*go on$/);
+  expect(compactHook()).toContain("and count them");
+  expect(await told("b1")).toEqual(["held", "delivered", "unacknowledged"]);
+});
+
+for (const by of ["a person", "its task's end"])
+  test(`an agent is stopped by ${by} while a start has its brief: the sender of the message that came with it never hears that it won't go in`, async () => {
+    await firstStart(WITH_BRIEF, { id: "S-b1", text: "and count them" });
+    await interrupt("b1");
+    await stoppedBy("b1");
+    await programGone();
+    const go = await startingNext("b2");
+    if (by === "a person") await interrupt();
+    else await ok("stop", { sessionId: ID }).catch(() => {});
+    expect(await told("b1")).toEqual(["held", "unacknowledged"]);
+    await go();
+    expect(heard.length).toBe(1);
+    expect(compactHook()).toContain("and count them");
+  });
 
 for (const older of [false, true])
   test(`a message that can't be told apart in an agent's brief stays with it${older ? ", also from an older node" : ""}: it can't be taken back, and its sender never hears that it won't go in`, async () => {

@@ -687,6 +687,8 @@ export class SessionService {
   #active = new Set<string>();
   #announced = new Map<string, number>();
   #spawning = new Map<string, Promise<unknown>>();
+  /** Sessions whose brief was copied for a start (`#firstMessage`) that hasn't ended or handed over yet (`#copyDone`). */
+  readonly #copied = new Set<string>();
   /** Worktree removals under way, by storage owner; aborted by an interrupt, as its agent goes on again (`#interrupt`). */
   #removing = new Map<string, AbortController>();
   /** The clean-up `freeWaiting` has under way. */
@@ -1391,7 +1393,7 @@ export class SessionService {
         if (message) this.#putMessage(c, { ...message, text: without(message.text, part) });
         shorterBrief = true;
       };
-      const inputs = new Inputs(id, (r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), known, { runId: brief, cut });
+      const inputs = new Inputs(id, (r) => receipts.push(this.store.appendEvent({ type: "steer", ...r })), known, { runId: brief, cut, copied: () => this.#copied.has(id), atWork: () => this.#live.has(id) && row.summary.activeRunId !== undefined });
       for (const k of ["unsent", "unsentRunIds", "carriedInputs", "steerTracks"] as const) delete row.local[k];
       const c: Change = { row, runs, events: [], inputs, at: nowIso(), announce: false };
       const out = f(c);
@@ -2649,7 +2651,15 @@ export class SessionService {
   async #dispatch(id: string, command: Extract<SessionCommand, { Send: unknown }>, alias?: [uuid: string, runId: string]): Promise<void> {
     const runId = alias?.[1] ?? command.Send.run_id;
     this.#dispatching.add(runId);
-    const [live, note] = await this.#ensureLive(id).finally(() => this.#dispatching.delete(runId));
+    let started: [Live, string | undefined];
+    try {
+      started = await this.#ensureLive(id);
+    } finally {
+      // Nothing comes between this and the handoff below.
+      this.#dispatching.delete(runId);
+      this.#copyDone(id);
+    }
+    const [live, note] = started;
     if (this.#session(id).local.superseded) throw invalid(`session ${id} was superseded by a newer thread`);
     // Stopped while the process started: it never goes.
     if (!this.store.runs(id).some((run) => run.id === runId && isActive(run.status))) return;
@@ -2762,6 +2772,7 @@ export class SessionService {
         return this.#spawn(id, stages, ahead);
       }).finally(() => {
         if (this.#spawning.get(id) === next) this.#spawning.delete(id);
+        if (ahead) this.#copyDone(id);
       });
     this.#spawning.set(id, next);
     return next;
@@ -3185,10 +3196,17 @@ exec /bin/sh "$@"
     return { program, args: codex.args(), env };
   }
 
-  /** The text of the session's first run: an agent's brief. */
+  /** The text of the session's first run, an agent's brief, for a start to hand over: nothing is taken off it from here
+   * until that start has ended or handed over (`#copyDone`). */
   #firstMessage(id: string): string | undefined {
+    this.#copied.add(id);
     const first = this.store.runs(id)[0];
     return first ? this.store.message(id, first.id)?.text : undefined;
+  }
+
+  /** A start ended or handed over: the next one under way, if any, may have copied the brief too. */
+  #copyDone(id: string): void {
+    if (!this.#spawning.has(id)) this.#copied.delete(id);
   }
 
   /** Writes the session's files and builds its spec (sessions/mod.rs `spec`): MCP config, settings overlay, system
@@ -4451,7 +4469,7 @@ exec /bin/sh "$@"
     // The conversation stays with the sign-in: a new one starts on the key, told what it is doing.
     const dir = join(this.home, "sessions", id);
     for (const f of ["agy-session", "grok-session", "codex-thread"]) rmSync(join(dir, f), { force: true });
-    this.#resend(id, runId, 0, unread, keyFallbackPrompt(this.#firstMessage(id), this.store.message(id, runId)?.text));
+    this.#resend(id, runId, 0, unread, () => keyFallbackPrompt(this.#firstMessage(id), this.store.message(id, runId)?.text));
     return true;
   }
 
@@ -4575,12 +4593,12 @@ exec /bin/sh "$@"
 
   /** After `delayMs`, unless the run ended meanwhile, the session gets the run's message again (`unread`) or
    * RETRY_MESSAGE, under a fresh uuid that maps back to the run. `uncounted`: its retry entry goes once it is sent. */
-  #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: string, uncounted = false): void {
+  #resend(id: string, runId: string, delayMs: number, unread: boolean, instead?: () => string, uncounted = false): void {
     const fire = async () => {
       this.#retryWaits.delete(runId);
       if (this.store.disk.refused) return this.#resend(id, runId, REFUSED_RETRY_MS, unread, instead, uncounted);
       if (!this.store.runs(id).some((r) => r.id === runId && isActive(r.status))) return;
-      const text = instead ?? (unread ? this.#wordsOf(id, runId) : RETRY_MESSAGE);
+      const text = instead?.() ?? (unread ? this.#wordsOf(id, runId) : RETRY_MESSAGE);
       try {
         if (text === undefined) throw notFound(`run ${runId} has no message`);
         // A continuation is not the original input. Neither its Seen nor its answer can confirm

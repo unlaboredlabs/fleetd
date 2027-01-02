@@ -33,6 +33,20 @@ test("OpenAI prompt dispatch, stopping and an unrelated model input do not confi
   ]);
 });
 
+test("a start leaves its copy of the brief in a note for the next: the message that came with the brief can't be taken back, nor told that it won't go in", () => {
+  const receipts: SteerReceipt[] = [];
+  let brief = "the brief\n\nand count them";
+  const inputs = new Inputs("devbox", (r) => receipts.push(r), [], { runId: () => "r1", cut: () => (brief = "the brief"), copied: () => false, atWork: () => false });
+  inputs.accept("r1", ["S1"], false, "and count them");
+  inputs.hold("r1");
+  expect(inputs.inOneText("r1")).toBe(false);
+  inputs.note(`You go on on another account. Your brief:\n\n${brief}`);
+  expect(inputs.inOneText("r1")).toBe(true);
+  inputs.closeHeld("the agent ended before it took this in", true);
+  expect(receipts.map((r) => r.stage)).toEqual(["queued", "unacknowledged"]);
+  expect(brief).toContain("and count them");
+});
+
 test("a steer sent while the initial host is starting survives the spawn commit", async () => {
   const home = tempHome();
   const repo = join(home.dir, "repo");
