@@ -7,8 +7,8 @@ import { adopt, type Api } from "../scripts/reuse/adopt.ts";
 import { keep } from "../scripts/reuse/keep.ts";
 import { fixed, forks, from, parts } from "../scripts/reuse/plan.ts";
 import { Tree } from "../scripts/reuse/record.ts";
-import { Store } from "../scripts/reuse/store.ts";
-import { SUITES, testsOf, UNTRACED } from "../scripts/reuse/suites.ts";
+import { on, Store } from "../scripts/reuse/store.ts";
+import { SUITES, testsOf, UNTRACED, where } from "../scripts/reuse/suites.ts";
 import { JOB } from "../scripts/reuse/tests.ts";
 
 const tree = (files: Record<string, string>) => new Tree("t", Object.entries(files).map(([path, sha]) => `100644 blob ${sha}\t${path}\0`).join(""));
@@ -169,6 +169,34 @@ test("a failure on the same inputs keeps a test running, however many passes fol
   expect(store.holds("a.test.ts", "s", now)).toBe(false);
 });
 
+test("a pass on a newer runner image counts on an older one, never the other way round, and a failure on either counts on both", () => {
+  const now = tree({ a: "1" });
+  const [old, mid, late] = ["20261207.648", "20261216.650", "20261216.650.1"];
+  // Each image the test ran on and how it ended, then on which of the three it needs no run.
+  const held = (ran: Record<string, boolean>, at = now) => {
+    const store = Store.empty();
+    for (const [version, passed] of Object.entries(ran)) store.add({ ...result("a.test.ts", now, ["a"], passed), setting: on("s", version) }, 1);
+    return [old, mid, late].map((version) => Store.from(store.bytes()).holds("a.test.ts", on("s", version), at));
+  };
+  expect(held({ [old]: true })).toEqual([true, false, false]);
+  expect(held({ [mid]: true })).toEqual([true, true, false]);
+  expect(held({ [late]: true })).toEqual([true, true, true]);
+  expect(held({ [late]: true }, tree({ a: "2" }))).toEqual([false, false, false]);
+  expect(held({ [old]: false, [late]: true })).toEqual([false, false, false]);
+  expect(held({ [old]: true, [late]: false })).toEqual([false, false, false]);
+  // By number, not by letter, and a version that has none is like itself alone.
+  expect(held({ "20261216.1000": true })).toEqual([true, true, true]);
+  expect(held({ "20261216.99": true })).toEqual([true, false, false]);
+  expect([held({ "": true }), held({ next: true })]).toEqual([[false, false, false], [false, false, false]]);
+
+  // All else that a result hangs on stays as strict.
+  const repo = join(import.meta.dir, "../..");
+  const at = (env: Record<string, string>, bun?: string, job = JOB) => where(repo, job, { ImageOS: "ubuntu24", ImageVersion: old, ...env }, bun);
+  const store = Store.empty();
+  store.add({ ...result("a.test.ts", now, ["a"]), setting: at({ ImageVersion: mid }) }, 1);
+  expect([at({}), at({ ImageOS: "ubuntu26" }), at({}, "9.9.9 x"), at({}, undefined, "fleetd-build")].map((setting) => store.holds("a.test.ts", setting, now))).toEqual([true, false, false, false]);
+});
+
 test("main keeps no pass when a part of its run's results can't be read: it may be the one with a failure", async () => {
   const now = tree({ a: "1" });
   const store = () => {
@@ -197,6 +225,20 @@ test("main keeps no pass when a part of its run's results can't be read: it may 
     expect(kept.merge(store()).holds("b.test.ts", "s", now)).toBe(false);
     expect(kept.size).toBe(2);
   }
+});
+
+test("main asks again when GitHub turns it away for asking too much, and keeps no pass when it does so to the end", async () => {
+  const now = tree({ a: "1" });
+  const { api } = github([{ id: 1, name: "passes-main-1", run: 10, of: OWN, store: Store.empty() }]);
+  const kept = async (status: number, times: number) => {
+    const store = Store.empty();
+    store.add(result("a.test.ts", now, ["a"]), 1);
+    let asked = 0;
+    const busy: Api = async (path) => (path.endsWith("/1/zip") && asked++ < times ? new Response("", { status }) : api(path));
+    return [(await keep(store, busy, 10, [1], [0, 0, 0])).holds("a.test.ts", "s", now), asked];
+  };
+  using _ = spyOn(console, "log").mockImplementation(() => {});
+  expect(await Promise.all([kept(429, 3), kept(403, 3), kept(429, 4), kept(502, 1)])).toEqual([[true, 4], [true, 4], [false, 4], [false, 1]]);
 });
 
 test("main keeps no pass of a test that failed with nothing to show what on, and keeps the others'", async () => {

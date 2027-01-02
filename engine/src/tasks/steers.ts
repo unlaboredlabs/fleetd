@@ -10,7 +10,7 @@ import type { Clock } from "fleetd/shared/clock";
 import type { Tx } from "../area.ts";
 
 /** The steer a run is tagged with (the newest held), and the older ones that ride with it. */
-export type HeldSteer = { id: string; riders: string[] };
+export type HeldSteer = { id: string; riders: string[]; text?: string };
 
 export type Steers = {
   /**

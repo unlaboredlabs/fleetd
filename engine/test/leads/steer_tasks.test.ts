@@ -11,6 +11,7 @@ import { agentMessagesCall } from "../../src/leads/dm.ts";
 import { follow } from "../../src/leads/follow.ts";
 import { sweep, taskMessage } from "../../src/leads/steer.ts";
 import { askLead } from "../../src/tasks/calls/ask.ts";
+import { cancel } from "../../src/tasks/cancel.ts";
 import { executors } from "../../src/tasks/executor/index.ts";
 import { starts } from "../../src/tasks/launch.ts";
 import { sender, WriteError } from "../../src/tasks/queue/queue.ts";
@@ -336,4 +337,44 @@ test("a linked OpenAI ACK without Seen waits for its own successful end, across 
   await ack(reverse);
   expect(await pending(11)).toMatchObject({ asking: false });
   expect(await db.admin`select 1 from steers where team_id = ${a} and task_id = 'T11' and pending_ack is not null`).toHaveLength(0);
+});
+
+for (const [i, [when, steps]] of ([
+  ["told so before the cancel", ["held", "cancel"]],
+  ["told so after the cancel", ["cancel", "held"]],
+  ["whose turn had begun", ["delivered", "held", "cancel"]],
+  ["whose turn had begun, told so after the cancel", ["delivered", "cancel", "held"]],
+] as const).entries())
+  test(`a task cancelled while it waits to be resumed: the sender of a message its node holds for that run is told (${when})`, async () => {
+    const taskId = `T${20 + i}`;
+    await task(a, 20 + i, "running");
+    const steer = await person.call<Steer>("steer_send", { target: { taskId }, text: "Use the EU region.", clientRequestId: `held-${i}` });
+    await as(a, (tx) => tx`update tasks set state = 'queued', data = data || '{"state":"queued"}' where n = ${20 + i}`);
+    const says = (more: object) => one.service.db.transaction(a, async (tx) =>
+      executors(one.service).sinks.steer!(tx, "m1", { steerId: steer.id, sessionId: `t${20 + i}`, runId: steer.runId, at: new Date(START).toISOString(), ...more } as never));
+    const step = {
+      delivered: () => says({ stage: "delivered", how: "turn", seenAt: new Date(START).toISOString() }),
+      held: () => says({ stage: "queued", heldForRecovery: true }),
+      cancel: () => cancel(one.service, a, { projectRef: P1, by: "lead" }, taskId),
+    };
+    for (const name of steps) await step[name]();
+    expect((await steerOf(steer.id))?.data).toMatchObject({ stage: "failed", detail: `${taskId} was cancelled.` });
+  });
+
+test("a message its node holds after its turn began is worked on with the next one: its receipts go on from there", async () => {
+  await task(a, 24, "running");
+  const steer = await person.call<Steer>("steer_send", { target: { taskId: "T24" }, text: "Use the EU region.", clientRequestId: "held-on" });
+  const at = new Date(START).toISOString();
+  const says = (more: object) => one.service.db.transaction(a, async (tx) =>
+    executors(one.service).sinks.steer!(tx, "m1", { steerId: steer.id, sessionId: "t24", runId: steer.runId, at, ...more } as never));
+  await says({ stage: "delivered", how: "turn", seenAt: at });
+  await says({ stage: "queued", heldForRecovery: true });
+  const held = (await steerOf(steer.id))!;
+  expect(held).toMatchObject({ held: "0", data: { stage: "queued", held: true } });
+  expect(held.data.deliveredAt).toBeUndefined();
+  await says({ stage: "delivered", how: "joined", seenAt: at });
+  await says({ stage: "acknowledged", messageId: "m1", excerpt: "On it.", seenAt: at });
+  const after = (await steerOf(steer.id))!.data;
+  expect(after).toMatchObject({ stage: "acknowledged", how: "joined" });
+  expect(after.held).toBeUndefined();
 });

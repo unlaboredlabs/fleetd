@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Tree } from "./record.ts";
-import { setting } from "./store.ts";
+import { on, setting } from "./store.ts";
 
 export type Suite = {
   /** The folder its tests run in. */
@@ -73,6 +73,7 @@ export const UNTRACED = new Set([
   "engine/test/tasks/landings_outages.test.ts",
   "fleetd/test/managed_hands.test.ts",
   "fleetd/test/managed_hands_ends.test.ts",
+  "fleetd/test/managed_hands_ends_waits.test.ts",
   "fleetd/test/managed_hands_fuse.test.ts",
   "fleetd/test/managed_hands_sleep.test.ts",
   "fleetd/test/managed_hands_throughput.test.ts",
@@ -145,13 +146,15 @@ export const computer = (env: Record<string, string | undefined> = process.env, 
   computer: `${process.platform} ${process.arch} ${env.ImageOS ?? ""} ${env.ImageVersion ?? ""}`,
 });
 
-/** The word for where these tests run: Bun, the runner's image, the job's own lines in ci.yml and the code that keeps results. */
+/** The word for where these tests run: Bun, the runner's image, the job's own lines in ci.yml and the code that keeps results.
+ * The image's version stands by itself in it, as a pass on a newer one counts here too (store.ts). */
 export function where(repo: string, job: string, env: Record<string, string | undefined> = process.env, bun = `${Bun.version} ${Bun.revision}`): string {
   const code = createHash("sha256");
   for (const name of readdirSync(import.meta.dir).sort()) code.update(name).update(readFileSync(join(import.meta.dir, name)));
-  return setting({
-    ...computer(env, bun),
+  const rest = setting({
+    ...computer({ ...env, ImageVersion: "" }, bun),
     job: jobText(readFileSync(join(repo, ".github/workflows/ci.yml"), "utf8"), job),
     code: code.digest("hex"),
   });
+  return on(rest, env.ImageVersion);
 }

@@ -289,7 +289,7 @@ export async function launch(
   const held = await options.beforeDispatch?.(call.modelAccount?.account ?? call.claudeAccount);
   if (held) {
     call.prompt += `\n\n${held.text}`;
-    if (held.steer) call.steer = held.steer;
+    if (held.steer) call.steer = { ...held.steer, text: held.text };
   }
   part("account");
   const out = await executors(service).callPatient(team, m, "launch", { op: "launch", ...call, ...(input.leadGroup ? { leadGroup: input.leadGroup } : {}) }, LAUNCH_TIMEOUT_MS, { linkId: got.usage?.linkId });

@@ -481,6 +481,10 @@ for (const mode of ["accepted", "resume", "restart", "withdrawal"]) test(`a shar
     const texts = mode === "restart" ? launches(machine).at(-1)?.prompt : sends(machine).slice(prior).map((call) => call.text).join("\n");
     expect(texts).toContain("p_member");
     expect(texts).toContain("p_admin");
+    // The node can tell them from the brief they came with.
+    const { prompt, steer } = mode === "restart" ? launches(machine).at(-1)! : {};
+    if (steer) expect(steer.text).toMatch(/p_member[^]*p_admin/);
+    if (mode === "restart") expect(prompt).toContain(steer?.text ?? "its steer's words");
   }
   machine.node.close();
 });
