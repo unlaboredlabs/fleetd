@@ -5,7 +5,8 @@
 // The server dials out, over TLS, and nothing on it listens. One binary WebSocket message is one message of
 // ../../shared/managed/server.ts. A dial answered with 401, or a link closed with 4401, says this server is no longer
 // the service's: it switches itself off. Any other end is dialed again, at once and then with growing waits, and a
-// message that can't be read ends the link it came on.
+// message that can't be read ends the link it came on. The next dial says in CLOSED_WHY why the last link ended, as
+// nobody at the service can read this server's own log.
 import { chmodSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
 import WebSocket from "ws";
@@ -68,9 +69,15 @@ const WAITS_MS = [0, 500, 1_000, 2_000, 4_000, 8_000, 10_000];
 /** A link that held this long was a good one: the next dial is at once again. */
 const HELD_MS = 10_000;
 const PING_MS = 10_000;
-/** With no word for this long, not even to a ping, the link is dead though nothing closed it. */
+/** With no word for this long, not even to a ping, the link is dead though nothing closed it. One that is held hears
+ * nothing because it doesn't listen: there it is who holds it that has to show life (`Open.alive`). */
 const SILENT_MS = 30_000;
+/** The header of a dial that says why the link before it ended, in words of this program's. */
+export const CLOSED_WHY = "x-fleetd-closed";
 const OPEN = 1;
+
+/** How long ago that was. */
+export const seconds = (at: number): string => `${Math.round((Date.now() - at) / 1000)} s`;
 
 /** A link that is open. */
 export type Open = {
@@ -80,7 +87,9 @@ export type Open = {
   /** Stops what comes in, so the other end is held back, and lets it come again. */
   hold(): void;
   go(): void;
-  close(code: number): void;
+  /** While it is held: what it is held for still moves. */
+  alive(): void;
+  close(code: number, why: string): void;
 };
 
 export type Dial = {
@@ -90,17 +99,21 @@ export type Dial = {
   message(data: Uint8Array, binary: boolean): void;
   /** Of a link that was open. */
   closed(): void;
+  /** What a link that ends is held for, in a few words: `silent` is said of one given up while held. */
+  state?(): { silent: string; now: string };
   /** 401 or 4401. True: that is final, nothing is dialed after it. */
   refused(): boolean;
   log(line: string): void;
 };
 
 /** Keeps one WebSocket open to wherever `to` says. `again` drops it for a new dial at once. */
-export function dial(on: Dial): { again(): void; end(): void } {
+export function dial(on: Dial, silentMs = SILENT_MS): { again(): void; end(): void } {
   let socket: WebSocket | undefined;
   let timer: Timer | undefined;
   let tries = 0;
   let ended = false;
+  /** Why the last link that was open ended, until a later one is open. */
+  let last: { why: string; at: number } | undefined;
   const soon = () => {
     if (!ended) timer = setTimeout(open, WAITS_MS[Math.min(tries++, WAITS_MS.length - 1)]);
   };
@@ -108,23 +121,29 @@ export function dial(on: Dial): { again(): void; end(): void } {
     timer = undefined;
     const to = on.to();
     if (!to) return soon();
-    const ws = new WebSocket(to.url, { headers: { authorization: `Bearer ${to.bearer}` } });
+    const why = last && `${last.why}; closed ${seconds(last.at)} ago`.replace(/[^\x20-\x7e]/g, "?").slice(0, 400);
+    const ws = new WebSocket(to.url, { headers: { authorization: `Bearer ${to.bearer}`, ...(why && { [CLOSED_WHY]: why }) } });
     socket = ws;
     let since: number | undefined;
     let heard = Date.now();
     let over = false;
     let held = false;
+    /** The first reason counts: what follows from it isn't one. */
+    let ending: string | undefined;
     const pings = setInterval(() => {
-      // One that is held hears nothing because it doesn't listen.
-      if (!held && Date.now() - heard >= SILENT_MS) ws.terminate();
-      else if (ws.readyState === OPEN) ws.ping();
-    }, PING_MS);
-    const end = (refused: boolean) => {
+      if (Date.now() - heard >= silentMs) {
+        ending ??= `${(held && on.state?.().silent) || "the service said nothing"} for ${seconds(heard)}`;
+        ws.terminate();
+      } else if (ws.readyState === OPEN) ws.ping();
+    }, Math.min(PING_MS, silentMs / 3));
+    const end = (refused: boolean, by: string) => {
       if (over) return;
       over = true;
       clearInterval(pings);
       if (socket === ws) socket = undefined;
       if (since !== undefined) {
+        const state = on.state?.().now;
+        last = { why: `${ending ?? by}; open ${seconds(since)}${state ? `; ${state}` : ""}`, at: Date.now() };
         if (Date.now() - since >= HELD_MS) tries = 0;
         on.closed();
       }
@@ -132,24 +151,31 @@ export function dial(on: Dial): { again(): void; end(): void } {
       ended = true;
     };
     ws.on("unexpected-response", (_, answer) => {
-      if (answer.statusCode === 401) end(true);
+      if (answer.statusCode === 401) end(true, "");
       else on.log(`link: the dial was answered with ${answer.statusCode}`);
     });
     ws.on("open", () => {
       since = heard = Date.now();
+      last = undefined;
       on.opened({
         send: (bytes) => void (ws.readyState === OPEN && ws.send(bytes)),
         waiting: () => ws.bufferedAmount,
         hold() {
-          if (!held) ws.pause();
+          if (held) return;
+          ws.pause();
           held = true;
+          heard = Date.now();
         },
         go() {
           if (held) ws.resume();
           held = false;
           heard = Date.now();
         },
-        close: (code) => ws.close(code),
+        alive: () => void (held && (heard = Date.now())),
+        close(code, why) {
+          ending ??= why;
+          ws.close(code);
+        },
       });
     });
     ws.on("pong", () => void (heard = Date.now()));
@@ -159,7 +185,7 @@ export function dial(on: Dial): { again(): void; end(): void } {
     });
     // Bun's words for it name the address and why, never a header.
     ws.on("error", (e) => on.log(`link: ${e.message}`));
-    ws.on("close", (code) => end(code === 4401));
+    ws.on("close", (code) => end(code === 4401, `it was cut or closed from outside (${code})`));
   };
   soon();
   return {
@@ -193,7 +219,7 @@ export type ServerLink = {
 export function serverLink(path: string, on: ServerLink): { end(): void } {
   let dialed: string | undefined;
   let server = "";
-  let shut: (code: number) => void = () => {};
+  let shut: Open["close"] = () => {};
   const dialing = dial({
     to() {
       const kept = keptLink(path);
@@ -202,7 +228,7 @@ export function serverLink(path: string, on: ServerLink): { end(): void } {
       return kept && { url: kept.link.url, bearer: `${kept.link.server}.${kept.link.secret}` };
     },
     opened(link) {
-      shut = link.close;
+      shut = (code, why) => link.close(code, why);
       on.opened(server, (message) => link.send(encode(message)));
     },
     message(data, binary) {
@@ -213,7 +239,7 @@ export function serverLink(path: string, on: ServerLink): { end(): void } {
         order = all[0]!.message;
       } catch (e) {
         on.log(`link: closed for a message that can't be read (${(e as Error).message})`);
-        return shut(1002);
+        return shut(1002, "a message that can't be read");
       }
       on.order(order);
     },
