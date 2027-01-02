@@ -13,7 +13,7 @@ import { accountFromKey, accountKey, CAP_CLAUDE_ACCOUNTS, launchAccount, leadAcc
 import { offline } from "fleetd/hub/link/node_errors";
 import { ToolError } from "fleetd/shared/errors";
 import type { SessionCall } from "fleetd/shared/sessions";
-import { addJob, outsideJob, type Service, together, type Tx } from "../area.ts";
+import { addJob, eventsFirst, outsideJob, type Service, together, type Tx } from "../area.ts";
 import { roomReader } from "./account_room.ts";
 import { machineLink } from "../link/area.ts";
 import { workstreamGet } from "../orders/workstreams.ts";
@@ -245,6 +245,10 @@ type ForgetData = { account: ClaudeAccount; machines: string[] };
  * go in the removal's transaction, so nobody's work runs on it again, and the job has the nodes drop the token.
  */
 export async function forgetPerson(tx: Tx, personId: PersonId): Promise<void> {
+  // Take the events counter before locking vault account rows (claude_accounts, model_accounts, onepassword_tokens),
+  // matching account_stop and sign-in writers, while keeping earlier FORGETS entries (github, google, personal)
+  // before the counter.
+  await eventsFirst(tx);
   const setupNow = await setup(tx);
   for (const account of setupNow.accountsOf(personId)) {
     const key = accountKey(account);

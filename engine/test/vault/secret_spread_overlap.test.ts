@@ -21,6 +21,7 @@ import { openSealed, publicKeyOf, seal as sealBox } from "fleetd/shared/sealed_b
 import type { Instance } from "../../src/instance.ts";
 import type { Tx } from "../../src/area.ts";
 import { createEnrollToken } from "../../src/link/enrol.ts";
+import { disconnect } from "../../src/github/people.ts";
 import { removePerson } from "../../src/people/store.ts";
 import { tested } from "../../src/vault/account_stop.ts";
 import { renewSignins } from "../../src/vault/chatgpt_renew.ts";
@@ -670,6 +671,26 @@ test("people: removePerson serializes with keep (ChatGPT) without deadlocking", 
     expect(removed?.person.personId).toBe(MEMBER_OPENAI);
   } finally {
     modelGate.restore();
+  }
+});
+
+test("people: removePerson serializes with GitHub disconnect without deadlocking", async () => {
+  const { t } = await setupTeam("overlap-remove-github");
+  const MEMBER_GH = "p_membgith";
+  await db.admin`insert into people (team_id, person_id, name, role, created_ms) values (${t.id}, ${MEMBER_GH}, 'Bea', 'member', 1)`;
+  await db.admin`insert into github_accounts (team_id, person_id, data, sealed_access, access_expires_ms)
+    values (${t.id}, ${MEMBER_GH}, ${{ login: "bea", userId: 1, connectedAt: new Date(NOW).toISOString() }}::jsonb, ${Buffer.from("x")}, ${NOW + DAY})`;
+  const gate = pauseAfterSelect(one, t.id, "delete from github_accounts");
+  try {
+    const a = disconnect({} as never, one.service, t.id, { personId: MEMBER_GH, name: "Bea" });
+    await gate.paused;
+    const b = two.service.db.transaction(t.id, (tx) => removePerson(tx, MEMBER_GH, { personId: OWNER, name: "Ada" }, NOW + 1000));
+    await waitForOverlap(b, "github_accounts");
+    gate.release();
+    const out = await Promise.allSettled([a, b]);
+    expect(out.map((o) => o.status)).toEqual(["fulfilled", "fulfilled"]);
+  } finally {
+    gate.restore();
   }
 });
 
