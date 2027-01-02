@@ -1908,6 +1908,28 @@ for (const kind of ["claude", "codex"] as const) {
     }
   }, 15000);
 
+  test(`${kind}: a second question whose connection broke before any answer is asked again too`, async () => {
+    const between = new Between();
+    const service = new Service();
+    const named: (string | null)[] = [];
+    service.reply = request => {
+      if (named.push(request.headers.get(REPEAT)) !== 2) return spent[kind]();
+      between.leave();
+      between.join();
+      return new Promise<Response>(() => {});
+    };
+    const f = await fixture(kind, service, "key", between);
+    f.send("hold");
+    await until(() => f.seen().includes("hold"));
+    const hi = [{ role: "user", content: "hi" }];
+    for (let n = 0; n < 2; n++) {
+      const answer = await f.request(kind === "claude" ? { messages: hi } : { input: hi });
+      expect(answer.status).toBe(200);
+      await answer.text();
+    }
+    expect(named).toEqual([null, null, "1 ECONNRESET"]);
+  }, 15000);
+
   test(`${kind}: a question is not asked again once the first line of its answer came`, async () => {
     const between = new Between();
     const service = new Service();

@@ -83,6 +83,9 @@ export function modelDoor(path: string | undefined, upstream: string, signIn: Si
     if (relay) {
       headers.delete(signIn.header);
       headers.set("authorization", "Bearer " + relay.token);
+    } else {
+      // A connection tells whether its one question was answered (../vm/guest/link.ts, `Question`).
+      headers.set("connection", "close");
     }
     const grokModels = signIn.grok === true && pathname === "/v1/models";
     if (grokModels) headers.delete("accept-encoding");
